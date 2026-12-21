@@ -1,0 +1,45 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() in [
+          'aicomfaizi@gmail.com',
+          'faiziabbas51214@gmail.com'
+        ];
+    }
+
+    function isValidProofImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+
+    // Public branding assets (admin upload only)
+    match /branding/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdminEmail() && isValidProofImage();
+      allow delete: if isAdminEmail();
+    }
+
+    // Private Sponsored Campaign Payment Proofs (seller upload, owner + admin read only)
+    match /sponsoredProofs/{sellerUid}/{campaignId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == sellerUid || isAdminEmail());
+      allow create: if isSignedIn()
+        && request.auth.uid == sellerUid
+        && isValidProofImage();
+      allow update, delete: if false;
+    }
+  }
+}

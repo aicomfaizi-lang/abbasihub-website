@@ -1,0 +1,508 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Private buyer, seller, or admin account profile containing PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["buyer", "seller", "approved_seller", "admin", "super_admin"] },
+        "city": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 300 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "photoURL": { "type": "string", "maxLength": 300000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "Seller": {
+      "title": "Seller Storefront",
+      "description": "Public storefront profile for a multi-vendor seller.",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 120 },
+        "slug": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 60 },
+        "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "logo": { "type": "string", "maxLength": 300000 },
+        "banner": { "type": "string", "maxLength": 300000 },
+        "logoColor": { "type": "string", "maxLength": 40 },
+        "bannerStyle": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended"] },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "totalProducts": { "type": "number" },
+        "totalSales": { "type": "number" },
+        "commissionRate": { "type": "number" },
+        "followersCount": { "type": "number" },
+        "policies": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sellerId", "ownerId", "storeName", "status", "createdAt", "updatedAt"]
+    },
+    "SellerVerification": {
+      "title": "Seller Verification KYC",
+      "description": "Private onboarding KYC and payout details restricted to owner and admin.",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 180 },
+        "businessName": { "type": "string", "maxLength": 140 },
+        "businessAddress": { "type": "string", "maxLength": 300 },
+        "cnicNumber": { "type": "string", "maxLength": 40 },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "accountTitle": { "type": "string", "maxLength": 120 },
+        "ibanOrAccount": { "type": "string", "maxLength": 64 },
+        "payoutMethod": { "type": "string", "enum": ["jazzcash", "easypaisa", "bank"] },
+        "jazzcashTitle": { "type": "string", "maxLength": 120 },
+        "jazzcashNumber": { "type": "string", "maxLength": 40 },
+        "easypaisaTitle": { "type": "string", "maxLength": 120 },
+        "easypaisaNumber": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sellerId", "ownerId", "fullName", "businessName", "status", "submittedAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Marketplace product category managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "maxLength": 80 },
+        "slug": { "type": "string", "maxLength": 80 },
+        "iconName": { "type": "string", "maxLength": 40 },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "subcategories": { "type": "array" }
+      },
+      "required": ["id", "name", "slug", "sortOrder", "active"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Marketplace product listing owned by an approved seller.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "categoryId": { "type": "string", "maxLength": 80 },
+        "categoryName": { "type": "string", "maxLength": 80 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "previousPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "draft", "archived"] },
+        "imageUrl": { "type": "string", "maxLength": 850000 },
+        "images": { "type": "array" },
+        "visualKey": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "variants": { "type": "array" },
+        "specifications": { "type": "array" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "isDeal": { "type": "boolean" },
+        "isTrending": { "type": "boolean" },
+        "isBestSeller": { "type": "boolean" },
+        "isNewArrival": { "type": "boolean" },
+        "shippingFee": { "type": "number" },
+        "deliveryEstimate": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sellerId", "ownerId", "title", "categoryId", "price", "stock", "status", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Customer Order",
+      "description": "Parent multi-vendor checkout order placed by a buyer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 120 },
+        "buyerEmail": { "type": "string", "maxLength": 180 },
+        "buyerPhone": { "type": "string", "maxLength": 32 },
+        "shippingAddress": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 60 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "paymentMethod": { "type": "string", "enum": ["cod", "jazzcash", "easypaisa", "card", "bank", "raast", "paypal", "apple_pay", "google_pay"] },
+        "paymentStatus": { "type": "string", "enum": ["pending_verification", "cod_pending", "paid", "failed", "refunded"] },
+        "orderStatus": { "type": "string", "enum": ["pending", "placed", "confirmed", "packed", "shipped", "out_for_delivery", "delivered", "cancelled", "refund_requested", "refunded"] },
+        "easyReturn": { "type": "boolean" },
+        "collectedByAdmin": { "type": "boolean" },
+        "subtotal": { "type": "number" },
+        "shippingTotal": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerId", "buyerName", "buyerPhone", "shippingAddress", "city", "paymentMethod", "orderStatus", "grandTotal", "createdAt", "updatedAt"]
+    },
+    "SellerOrder": {
+      "title": "Seller Sub-Order",
+      "description": "Seller-specific order fulfillment and commission record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "sellerOwnerId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 80 },
+        "subtotal": { "type": "number" },
+        "shippingFee": { "type": "number" },
+        "commissionRate": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "sellerNetAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cod", "jazzcash", "easypaisa", "card", "bank", "raast", "paypal", "apple_pay", "google_pay"] },
+        "collectedByAdmin": { "type": "boolean" },
+        "fulfillmentStatus": { "type": "string", "enum": ["pending", "placed", "confirmed", "packed", "shipped", "out_for_delivery", "delivered", "cancelled", "return_requested", "refunded"] },
+        "courierName": { "type": "string", "maxLength": 80 },
+        "trackingNumber": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "sellerId", "sellerOwnerId", "buyerId", "subtotal", "commissionAmount", "sellerNetAmount", "fulfillmentStatus", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Product Review",
+      "description": "Customer review for a marketplace product.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 120 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 1000 },
+        "verifiedPurchase": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "buyerId", "buyerName", "rating", "comment", "createdAt"]
+    },
+    "PayoutRequest": {
+      "title": "Seller Payout Request",
+      "description": "Withdrawal request from a seller against earned balance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "accountTitle": { "type": "string", "maxLength": 120 },
+        "ibanOrAccount": { "type": "string", "maxLength": 64 },
+        "payoutMethod": { "type": "string", "enum": ["jazzcash", "easypaisa", "bank"] },
+        "jazzcashNumber": { "type": "string", "maxLength": 40 },
+        "easypaisaNumber": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "paid", "rejected"] },
+        "paidVia": { "type": "string", "maxLength": 80 },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sellerId", "ownerId", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "Dispute": {
+      "title": "Return / Refund / Dispute",
+      "description": "Buyer complaint, return, or refund request moderated by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "sellerOrderId": { "type": "string", "maxLength": 128 },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["return", "refund", "complaint"] },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "rejected"] },
+        "resolutionNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "buyerId", "type", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Cart": {
+      "title": "User Cart",
+      "description": "Per-user persistent multi-vendor shopping cart.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "items", "updatedAt"]
+    },
+    "Wishlist": {
+      "title": "User Wishlist",
+      "description": "Per-user saved product IDs.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "productIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "productIds", "updatedAt"]
+    },
+    "Newsletter": {
+      "title": "Newsletter Subscription",
+      "description": "Subscriber email for marketplace promotions.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 180 },
+        "subscribedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "subscribedAt"]
+    },
+    "MarketplaceConfig": {
+      "title": "Marketplace Configuration",
+      "description": "Admin-managed marketplace settings including commission rate, delivery charges, demo mode, site logo, and WhatsApp number.",
+      "type": "object",
+      "properties": {
+        "defaultCommissionRate": { "type": "number" },
+        "defaultDeliveryCharge": { "type": "number" },
+        "freeShippingThreshold": { "type": "number" },
+        "whatsappOrderNumber": { "type": "string", "maxLength": 32 },
+        "demoMode": { "type": "boolean" },
+        "siteLogo": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultCommissionRate", "freeShippingThreshold", "whatsappOrderNumber"]
+    },
+    "AdminPaymentSecrets": {
+      "title": "Admin Payment Gateway Secrets",
+      "description": "Private Stripe/PayPal secret keys accessible strictly to Super Admin.",
+      "type": "object",
+      "properties": {
+        "stripeSecretKey": { "type": "string", "maxLength": 300 },
+        "paypalClientSecret": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Wallet": {
+      "title": "Buyer Wallet Account",
+      "description": "Per-user wallet balance stored in PKR and converted dynamically for display.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "balancePKR": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "balancePKR", "updatedAt"]
+    },
+    "WalletTransaction": {
+      "title": "Wallet Transaction",
+      "description": "Ledger entry for buyer wallet top-up, order payment, refund, or cashback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["topup", "order_payment", "refund", "cashback"] },
+        "amountPKR": { "type": "number" },
+        "title": { "type": "string", "maxLength": 160 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["completed", "pending", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "type", "amountPKR", "title", "status", "createdAt"]
+    },
+    "UserAddress": {
+      "title": "Saved Shipping Address",
+      "description": "Customer saved delivery address inside user subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "addressLine": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 60 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "label", "fullName", "phone", "addressLine", "city", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private buyer/seller/admin account profile."
+    },
+    "/sellers/{sellerId}": {
+      "schema": { "$ref": "#/entities/Seller" },
+      "description": "Public seller storefronts."
+    },
+    "/sellerVerifications/{sellerId}": {
+      "schema": { "$ref": "#/entities/SellerVerification" },
+      "description": "Private seller KYC & payout bank details."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Product categories."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Marketplace product catalog."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Parent multi-vendor customer orders."
+    },
+    "/sellerOrders/{sellerOrderId}": {
+      "schema": { "$ref": "#/entities/SellerOrder" },
+      "description": "Seller-specific order fulfillment & commission ledger."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Verified product reviews."
+    },
+    "/payoutRequests/{payoutId}": {
+      "schema": { "$ref": "#/entities/PayoutRequest" },
+      "description": "Seller withdrawal requests."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Returns, refunds, and complaints."
+    },
+    "/carts/{userId}": {
+      "schema": { "$ref": "#/entities/Cart" },
+      "description": "Persistent shopping carts."
+    },
+    "/wishlists/{userId}": {
+      "schema": { "$ref": "#/entities/Wishlist" },
+      "description": "Saved wishlists."
+    },
+    "/newsletter/{emailId}": {
+      "schema": { "$ref": "#/entities/Newsletter" },
+      "description": "Newsletter subscribers."
+    },
+    "/config/{docId}": {
+      "schema": { "$ref": "#/entities/MarketplaceConfig" },
+      "description": "Global marketplace and public payment configuration."
+    },
+    "/paymentSettings/{docId}": {
+      "schema": { "$ref": "#/entities/MarketplaceConfig" },
+      "description": "Dynamic payment gateway settings and admin-only payment secrets."
+    },
+    "/adminSecrets/{docId}": {
+      "schema": { "$ref": "#/entities/AdminPaymentSecrets" },
+      "description": "Admin-only private API secret keys."
+    },
+    "/wallets/{userId}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "Private buyer wallet balances."
+    },
+    "/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Private buyer wallet transaction history."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/UserAddress" },
+      "description": "Private buyer saved shipping addresses."
+    },
+    "/admins/{adminId}": {
+      "schema": { "type": "object" },
+      "description": "RBAC admin accounts and permission lists (Super Admin writable)."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "type": "object" },
+      "description": "Immutable append-only audit trail of administrative actions."
+    },
+    "/shippingZones/{zoneId}": {
+      "schema": { "type": "object" },
+      "description": "Shipping zones, fees, free shipping thresholds, and delivery rules."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "type": "object" },
+      "description": "Marketplace promotional coupons and usage limits."
+    },
+    "/brands/{brandId}": {
+      "schema": { "type": "object" },
+      "description": "Marketplace product brands."
+    },
+    "/productAttributes/{attrId}": {
+      "schema": { "type": "object" },
+      "description": "Configurable product attributes and variations (size, color, etc.)."
+    },
+    "/banners/{bannerId}": {
+      "schema": { "type": "object" },
+      "description": "Homepage and promotional banners."
+    },
+    "/staticPages/{slug}": {
+      "schema": { "type": "object" },
+      "description": "Editable static storefront pages (About, Contact, Privacy, Terms)."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "type": "object" },
+      "description": "In-app admin, seller, and customer notifications."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "type": "object" },
+      "description": "Customer and seller support tickets and reply threads."
+    },
+    "/sponsoredCampaigns/{campaignId}": {
+      "schema": { "type": "object" },
+      "description": "Seller manual sponsored product campaigns (separate from customer orders). Owner and Admin read; Admin-only verification/activation."
+    },
+    "/sponsoredCampaigns/{campaignId}/proofs/{proofId}": {
+      "schema": { "type": "object" },
+      "description": "Private fallback storage for compressed payment proof screenshots (owner and Admin read only, immutable)."
+    },
+    "/sponsoredTxLocks/{txLockId}": {
+      "schema": { "type": "object" },
+      "description": "Create-only transaction ID uniqueness locks keyed by {paymentMethod}_{normalizedTxId} to prevent duplicate submissions."
+    },
+    "/sponsoredAuditLogs/{logId}": {
+      "schema": { "type": "object" },
+      "description": "Immutable append-only audit history of sponsored campaign submissions, reviews, approvals, rejections, and date changes."
+    },
+    "/config/sponsoredSettings": {
+      "schema": { "type": "object" },
+      "description": "Admin-managed official Easypaisa/JazzCash/Bank accounts and 7/15/30 day sponsorship fees (separate from customer checkout paymentSettings)."
+    },
+    "/config/heroSlider": {
+      "schema": { "type": "object" },
+      "description": "Ordered hero banner slides (external HTTPS URLs only, no base64), text, button links, auto-slide interval, and transition speed."
+    },
+    "/config/dealsSlider": {
+      "schema": { "type": "object" },
+      "description": "Ordered Today's Deal promotional slides (external HTTPS URLs only, no base64), discount text, start/end timestamps, countdown toggle, and slider timings."
+    },
+    "/config/imageHostSettings": {
+      "schema": { "type": "object" },
+      "description": "Public non-secret external image host preference (provider name, optional public Cloudinary cloud name and unsigned upload preset)."
+    }
+  }
+}

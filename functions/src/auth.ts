@@ -1,0 +1,134 @@
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import { CallableRequest, HttpsError } from 'firebase-functions/v2/https';
+
+export type AdminRoleKey =
+  | 'super_admin'
+  | 'operations_admin'
+  | 'product_manager'
+  | 'order_manager'
+  | 'finance_manager'
+  | 'support_manager';
+
+export const VALID_ADMIN_ROLES: AdminRoleKey[] = [
+  'super_admin',
+  'operations_admin',
+  'product_manager',
+  'order_manager',
+  'finance_manager',
+  'support_manager',
+];
+
+export const adminApp = getApps().length ? getApp() : initializeApp();
+export const adminAuth = getAuth(adminApp);
+export const adminDb = getFirestore(adminApp);
+
+export interface VerifiedAdminContext {
+  uid: string;
+  email: string;
+  role: AdminRoleKey;
+  via: 'custom_claim' | 'admins_collection';
+}
+
+export function requireAuth(request: CallableRequest<unknown>): { uid: string; email: string } {
+  if (!request.auth || !request.auth.uid) {
+    throw new HttpsError('unauthenticated', 'Sign-in is required to perform this action.');
+  }
+  return {
+    uid: request.auth.uid,
+    email: typeof request.auth.token?.email === 'string' ? request.auth.token.email : '',
+  };
+}
+
+/**
+ * Verifies administrator privileges using ONLY trusted sources:
+ *   1. Firebase Authentication custom claims (`super_admin: true` or `admin: true`)
+ *   2. Explicitly managed `/admins/{uid}` record with `active === true` and valid role
+ *
+ * NEVER trusts `users/{uid}.role` or unverified email strings.
+ */
+export async function requireAdmin(
+  request: CallableRequest<unknown>,
+  allowedRoles?: AdminRoleKey[],
+): Promise<VerifiedAdminContext> {
+  const { uid, email } = requireAuth(request);
+  const token = request.auth?.token || {};
+
+  if (token.super_admin === true) {
+    const role: AdminRoleKey = 'super_admin';
+    return { uid, email, role, via: 'custom_claim' };
+  }
+
+  if (token.admin === true) {
+    const claimRole =
+      typeof token.adminRole === 'string' && VALID_ADMIN_ROLES.includes(token.adminRole as AdminRoleKey)
+        ? (token.adminRole as AdminRoleKey)
+        : 'operations_admin';
+    if (!allowedRoles || allowedRoles.includes(claimRole) || claimRole === 'super_admin') {
+      return { uid, email, role: claimRole, via: 'custom_claim' };
+    }
+    throw new HttpsError('permission-denied', `Role "${claimRole}" is not authorized for this action.`);
+  }
+
+  const adminSnap = await adminDb.doc(`admins/${uid}`).get();
+  if (!adminSnap.exists) {
+    throw new HttpsError('permission-denied', 'Administrator privileges are required.');
+  }
+  const data = adminSnap.data() || {};
+  if (data.active !== true) {
+    throw new HttpsError('permission-denied', 'Your administrator account is inactive.');
+  }
+  const docRole = typeof data.role === 'string' ? (data.role as AdminRoleKey) : 'operations_admin';
+  if (!VALID_ADMIN_ROLES.includes(docRole)) {
+    throw new HttpsError('permission-denied', 'Invalid administrator role configuration.');
+  }
+  if (allowedRoles && docRole !== 'super_admin' && !allowedRoles.includes(docRole)) {
+    throw new HttpsError('permission-denied', `Role "${docRole}" is not authorized for this action.`);
+  }
+  return { uid, email, role: docRole, via: 'admins_collection' };
+}
+
+export async function requireSuperAdmin(
+  request: CallableRequest<unknown>,
+): Promise<VerifiedAdminContext> {
+  const ctx = await requireAdmin(request, ['super_admin']);
+  if (ctx.role !== 'super_admin') {
+    throw new HttpsError('permission-denied', 'Super Admin privileges are required.');
+  }
+  return ctx;
+}
+
+export function isValidId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{2,128}$/.test(value);
+}
+
+export function cleanText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/\s+/g, ' ').slice(0, maxLen);
+}
+
+export async function writeActivityLog(params: {
+  adminId: string;
+  adminEmail: string;
+  adminRole: string;
+  action: string;
+  module: string;
+  targetType: string;
+  targetId: string;
+  details: string;
+}): Promise<void> {
+  const id = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  await adminDb.doc(`activityLogs/${id}`).set({
+    id,
+    adminId: params.adminId,
+    adminEmail: params.adminEmail || 'admin',
+    adminRole: params.adminRole,
+    action: params.action.slice(0, 80),
+    module: params.module.slice(0, 60),
+    targetType: params.targetType.slice(0, 60),
+    targetId: params.targetId.slice(0, 128),
+    details: params.details.slice(0, 600),
+    timestamp: new Date().toISOString(),
+  });
+}

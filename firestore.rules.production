@@ -1,0 +1,413 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // ABBASII HUB SHOP — ZERO-TRUST PRODUCTION RULESET
+    // Publish this file ONLY AFTER:
+    //   1. Deploying `functions/` to Firebase (Blaze plan required)
+    //   2. Running `bootstrapAdmin.ts` to assign custom claims to Super Admin
+    //   3. Setting `VITE_USE_CLOUD_FUNCTIONS=true` in production build env
+    //
+    // Key hardening vs transition rules:
+    //   - Removes hardcoded email allowlist completely (custom claims + /admins only)
+    //   - Locks ALL writes to orders, sellerOrders, wallets, walletTransactions,
+    //     payoutRequests, and idempotency collections to trusted Cloud Functions
+    // =========================================================================
+
+    // Global Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Helpers (Zero Email Allowlist, Zero users/{uid}.role Trust)
+    // -----------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        request.auth.token.get('super_admin', false) == true ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'super_admin' &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.get('super_admin', false) == true ||
+        request.auth.token.get('admin', false) == true ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
+      );
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 180
+        && data.role in ['buyer', 'seller', 'approved_seller', 'admin', 'super_admin'];
+    }
+
+    function isValidSeller(data) {
+      return data.keys().hasAll(['sellerId', 'ownerId', 'storeName', 'status'])
+        && isValidId(data.sellerId)
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.storeName is string && data.storeName.size() >= 2 && data.storeName.size() <= 120
+        && data.status in ['pending', 'approved', 'rejected', 'suspended'];
+    }
+
+    function isValidVerification(data) {
+      return data.keys().hasAll(['sellerId', 'ownerId', 'fullName', 'businessName', 'status'])
+        && isValidId(data.sellerId)
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.fullName is string && data.fullName.size() <= 120
+        && data.businessName is string && data.businessName.size() <= 140
+        && data.status in ['pending', 'approved', 'rejected'];
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'sellerId', 'ownerId', 'title', 'categoryId', 'price', 'stock', 'status'])
+        && isValidId(data.id)
+        && isValidId(data.sellerId)
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.categoryId is string && data.categoryId.size() <= 80
+        && data.price is number && data.price >= 0 && data.price <= 50000000
+        && data.stock is number && data.stock >= 0 && data.stock <= 1000000
+        && data.status in ['active', 'draft', 'archived'];
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['id', 'productId', 'buyerId', 'buyerName', 'rating', 'comment'])
+        && isValidId(data.id)
+        && isValidId(data.productId)
+        && data.buyerId is string && data.buyerId.size() <= 128
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 1000;
+    }
+
+    function isValidDispute(data) {
+      return data.keys().hasAll(['id', 'orderId', 'buyerId', 'type', 'reason', 'status'])
+        && isValidId(data.id)
+        && isValidId(data.orderId)
+        && data.buyerId is string && data.buyerId.size() <= 128
+        && data.type in ['return', 'refund', 'complaint']
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
+        && data.status in ['open', 'investigating', 'resolved', 'rejected', 'escalated'];
+    }
+
+    function isValidAddress(data) {
+      return data.keys().hasAll(['id', 'userId', 'label', 'fullName', 'phone', 'addressLine', 'city', 'updatedAt'])
+        && isValidId(data.id)
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.fullName is string && data.fullName.size() <= 120
+        && data.addressLine is string && data.addressLine.size() <= 300;
+    }
+
+    // -----------------------------------------------------------------------
+    // Admins (Managed solely by Super Admin / Admin SDK)
+    // -----------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false; // Use setAdminRoleClaim Cloud Function or bootstrapAdmin CLI
+    }
+
+    // -----------------------------------------------------------------------
+    // Users (PII Isolated, Role Immutable From Client)
+    // -----------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && isValidUser(incoming())
+        && request.auth.uid == userId
+        && incoming().uid == userId
+        && incoming().role == 'buyer';
+      allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) && (
+        isAdmin() || (
+          request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'city', 'address', 'postalCode', 'photoURL', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin();
+
+      match /addresses/{addressId} {
+        allow get, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isSignedIn() && isValidId(userId) && isValidId(addressId) && isValidAddress(incoming())
+          && request.auth.uid == userId && incoming().userId == userId;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(addressId) && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Sellers & Seller Verification
+    // -----------------------------------------------------------------------
+    match /sellers/{sellerId} {
+      allow get: if isValidId(sellerId) && (
+        resource == null || resource.data.status == 'approved' || (isSignedIn() && resource.data.ownerId == request.auth.uid) || isAdmin()
+      );
+      allow list: if resource.data.status == 'approved'
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isAdmin();
+      allow create: if isSignedIn() && isValidId(sellerId) && isValidSeller(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending';
+      allow update: if isSignedIn() && isValidId(sellerId) && isValidSeller(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().status == existing().status
+          && incoming().get('commissionRate', -1) == existing().get('commissionRate', -1)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'tagline', 'description', 'city', 'country', 'whatsappNumber', 'logo', 'banner', 'logoColor', 'bannerStyle', 'policies', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /sellerVerifications/{sellerId} {
+      allow get: if isSignedIn() && isValidId(sellerId) && (
+        isAdmin() || (resource != null && resource.data.get('ownerId', '') == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(sellerId) && isValidVerification(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && !('adminNote' in incoming());
+      allow update: if isSignedIn() && isValidId(sellerId) && isValidVerification(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().status == existing().status
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'email', 'businessName', 'businessAddress', 'cnicNumber',
+            'payoutMethod', 'jazzcashTitle', 'jazzcashNumber', 'easypaisaTitle', 'easypaisaNumber',
+            'bankName', 'accountTitle', 'ibanOrAccount', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /seller_requests/{reqId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(reqId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'pending';
+      allow update: if false; // Use adminReviewSellerRequest Cloud Function
+      allow delete: if isSuperAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // Products (Seller-Owned, Moderation Locked)
+    // -----------------------------------------------------------------------
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (
+        resource == null || resource.data.status == 'active' || (isSignedIn() && resource.data.ownerId == request.auth.uid) || isAdmin()
+      );
+      allow list: if resource.data.status == 'active'
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isAdmin();
+      allow create: if isSignedIn() && isValidId(productId) && isValidProduct(incoming())
+        && incoming().ownerId == request.auth.uid
+        && exists(/databases/$(database)/documents/sellers/$(incoming().sellerId))
+        && get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.get('ownerId', '') == request.auth.uid
+        && get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.get('status', '') == 'approved'
+        && (!('moderationStatus' in incoming()) || incoming().moderationStatus == 'pending')
+        && incoming().get('isSponsored', false) == false;
+      allow update: if isSignedIn() && isValidId(productId) && isValidProduct(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().sellerId == existing().sellerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'sku', 'categoryId', 'categoryName', 'brand', 'sellerName', 'price', 'previousPrice',
+          'stock', 'status', 'imageUrl', 'visualKey', 'description', 'specifications',
+          'variants', 'shippingFee', 'deliveryEstimate', 'isDeal', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() || (isSignedIn() && resource != null && existing().ownerId == request.auth.uid);
+    }
+
+    // -----------------------------------------------------------------------
+    // Financial Collections — 100% Cloud Functions / Admin SDK Write Only
+    // -----------------------------------------------------------------------
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (isAdmin() || (resource != null && resource.data.buyerId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.buyerId == request.auth.uid);
+      allow create, update, delete: if false; // Trusted createOrder / adminUpdateOrderStatus functions only
+    }
+
+    match /sellerOrders/{sellerOrderId} {
+      allow get: if isSignedIn() && isValidId(sellerOrderId) && (
+        isAdmin() || (resource != null && (resource.data.buyerId == request.auth.uid || resource.data.sellerOwnerId == request.auth.uid))
+      );
+      allow list: if isAdmin()
+        || (isSignedIn() && resource.data.buyerId == request.auth.uid)
+        || (isSignedIn() && resource.data.sellerOwnerId == request.auth.uid);
+      allow create, update, delete: if false; // Trusted createOrder / sellerUpdateFulfillment functions only
+    }
+
+    match /wallets/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false; // Trusted adminApproveWalletTopUp function only
+    }
+
+    match /walletTransactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false; // Trusted requestWalletTopUp / adminApproveWalletTopUp functions only
+    }
+
+    match /payoutRequests/{payoutId} {
+      allow get: if isSignedIn() && isValidId(payoutId) && (isAdmin() || (resource != null && resource.data.ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create, update, delete: if false; // Trusted requestSellerPayout / adminProcessPayout functions only
+    }
+
+    // Idempotency lock collections (Server Admin SDK only)
+    match /orderIdempotency/{lockId} { allow read, write: if false; }
+    match /walletTxIdempotency/{lockId} { allow read, write: if false; }
+    match /payoutIdempotency/{lockId} { allow read, write: if false; }
+
+    // -----------------------------------------------------------------------
+    // Supporting Collections
+    // -----------------------------------------------------------------------
+    match /categories/{categoryId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /config/{docId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /paymentSettings/{docId} {
+      allow get: if isValidId(docId) && (docId != 'secrets' || isAdmin());
+      allow list, write: if isAdmin();
+    }
+    match /adminSecrets/{docId} { allow read, write: if isAdmin(); }
+    match /shippingZones/{zoneId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /coupons/{couponId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.active == true);
+      allow write: if isAdmin();
+    }
+    match /brands/{brandId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /productAttributes/{attrId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /banners/{bannerId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /staticPages/{slug} { allow get, list: if true; allow write: if isAdmin(); }
+
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming())
+        && incoming().buyerId == request.auth.uid;
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (isSignedIn() && resource != null && existing().buyerId == request.auth.uid);
+    }
+
+    match /disputes/{disputeId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.buyerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(disputeId) && isValidDispute(incoming())
+        && incoming().buyerId == request.auth.uid && incoming().status == 'open';
+      allow update, delete: if isAdmin();
+    }
+
+    match /carts/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if isSignedIn() && request.auth.uid == userId && incoming().userId == userId;
+      allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    match /wishlists/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if isSignedIn() && request.auth.uid == userId && incoming().userId == userId;
+      allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    match /chats/{chatId} {
+      function isChatParticipant(data) {
+        return isSignedIn() && (
+          data.get('buyerId', '') == request.auth.uid ||
+          data.get('sellerOwnerId', '') == request.auth.uid ||
+          isAdmin()
+        );
+      }
+      allow get: if isSignedIn() && isValidId(chatId) && (resource == null || isChatParticipant(resource.data));
+      allow list: if isSignedIn() && (resource.data.buyerId == request.auth.uid || resource.data.sellerOwnerId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(chatId) && isChatParticipant(incoming());
+      allow update: if isSignedIn() && isValidId(chatId) && isChatParticipant(existing());
+      allow delete: if isSuperAdmin();
+
+      match /messages/{messageId} {
+        function isParentParticipant() {
+          return isSignedIn() && (
+            isAdmin() || (
+              exists(/databases/$(database)/documents/chats/$(chatId)) && (
+                get(/databases/$(database)/documents/chats/$(chatId)).data.get('buyerId', '') == request.auth.uid ||
+                get(/databases/$(database)/documents/chats/$(chatId)).data.get('sellerOwnerId', '') == request.auth.uid
+              )
+            )
+          );
+        }
+        allow read: if isParentParticipant();
+        allow create: if isParentParticipant() && incoming().senderId == request.auth.uid;
+        allow update, delete: if isSuperAdmin();
+      }
+    }
+
+    match /notifications/{notifId} {
+      allow get, list: if isAdmin() || (isSignedIn() && (resource.data.audience == 'all' || resource.data.recipientId == request.auth.uid));
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isSignedIn() && resource != null && existing().recipientId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']));
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.requesterId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(ticketId) && incoming().requesterId == request.auth.uid;
+      allow update: if isAdmin() || (isSignedIn() && resource != null && existing().requesterId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['message', 'replies', 'attachmentUrl', 'updatedAt']));
+      allow delete: if isSuperAdmin();
+    }
+
+    match /activityLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false; // Written exclusively by trusted Cloud Functions
+    }
+
+    match /newsletter/{emailId} {
+      allow get, list, update, delete: if isAdmin();
+      allow create: if incoming().email is string && incoming().email.size() <= 180;
+    }
+
+    match /sponsoredCampaigns/{campaignId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.sellerOwnerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(campaignId) && incoming().sellerOwnerId == request.auth.uid && incoming().status in ['pending_payment', 'payment_submitted'];
+      allow update: if isAdmin() || (isSignedIn() && existing().sellerOwnerId == request.auth.uid && incoming().sellerOwnerId == existing().sellerOwnerId);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /sponsoredTxLocks/{txLockId} {
+      allow get: if isSignedIn() && isValidId(txLockId);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(txLockId) && !exists(/databases/$(database)/documents/sponsoredTxLocks/$(txLockId)) && incoming().sellerOwnerId == request.auth.uid;
+      allow update, delete: if isSuperAdmin();
+    }
+
+    match /sponsoredAuditLogs/{logId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.sellerOwnerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(logId) && incoming().actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ABBASIHUB — Multi-Vendor Marketplace",
+  "description": "Everything You Need, All in One Place. Pakistan's premier multi-vendor e-commerce marketplace featuring independent seller storefronts, multi-vendor cart, Cash on Delivery, WhatsApp orders, Seller Central, and Master Admin Dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
