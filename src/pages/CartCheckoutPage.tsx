@@ -5,7 +5,6 @@ import {
   Globe,
   Loader2,
   Lock,
-  MessageCircle,
   Minus,
   Plus,
   RotateCcw,
@@ -16,18 +15,21 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
-import { buildWhatsAppOrderUrl, PAKISTAN_CITIES } from '../data/catalog';
+import { PAKISTAN_CITIES } from '../data/catalog';
 import { COUNTRIES } from '../data/localization';
 import {
   compressPaymentScreenshot,
   getConfiguredManualMethods,
   ManualPaymentMethodId,
 } from '../lib/manualPayments';
+import { resolveCountryPaymentMap } from '../lib/paymentConfig';
 import { CartItem, CountryCode, MarketplaceOrder, PaymentMethod } from '../types/marketplace';
 import { ManualPaymentAccountBox } from '../components/ManualPaymentAccountBox';
 import { ProductVisual } from '../components/VisualAssets';
 import { db } from '../lib/firebase';
 import { getBuyerWalletBalance } from '../lib/walletBalances';
+import { isDemoOrderRecord } from '../data/demoCatalog';
+import { isDemoCartItem } from '../lib/demoModeHelpers';
 
 interface Props {
   mode: 'cart' | 'checkout';
@@ -96,6 +98,12 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
     [country],
   );
 
+  const countryPaymentMap = useMemo(
+    () => resolveCountryPaymentMap(country, paymentConfig),
+    [country, paymentConfig],
+  );
+  const isCodEnabled = countryPaymentMap.cod;
+
   // Strictly show ONLY manual methods saved in Admin Panel > Payment Settings (zero hardcoded numbers)
   const configuredManualMethods = useMemo(
     () => getConfiguredManualMethods(paymentConfig),
@@ -107,14 +115,17 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
     [configuredManualMethods, paymentMethod],
   );
 
-  // Keep selected paymentMethod valid against live Payment Settings (allow buyer_wallet always)
+  // Keep selected paymentMethod valid against live Payment Settings (allow buyer_wallet and COD when enabled)
   useEffect(() => {
     if (paymentMethod === 'buyer_wallet') return;
-    if (configuredManualMethods.length === 0) return;
-    if (!configuredManualMethods.some((m) => m.id === paymentMethod)) {
+    if (paymentMethod === 'cod' && isCodEnabled) return;
+    if (configuredManualMethods.some((m) => m.id === paymentMethod)) return;
+    if (isCodEnabled) {
+      setPaymentMethod('cod');
+    } else if (configuredManualMethods.length > 0) {
       setPaymentMethod(configuredManualMethods[0].id as PaymentMethod);
     }
-  }, [configuredManualMethods, paymentMethod]);
+  }, [configuredManualMethods, isCodEnabled, paymentMethod]);
 
   // Adjust city when switching between Pakistan and international countries
   const handleCountryChange = (nextCountry: CountryCode) => {
@@ -160,36 +171,23 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
   }, [cart]);
 
   const grandTotal = cartSubtotal + cartShipping;
-
-  const whatsappSummary = useMemo(() => {
-    const lines = cart.map(
-      (i) =>
-        `• ${i.title}${i.variant ? ` (${i.variant})` : ''} ×${i.quantity} = ${formatCurrency(i.price * i.quantity)} [${i.sellerName}]`,
-    );
-    return `Assalam-o-Alaikum ABBASIHUB!\nI would like to place an order:\n${lines.join('\n')}\nSubtotal: ${formatCurrency(cartSubtotal)}\nShipping: ${formatCurrency(cartShipping)}\nTotal: ${formatCurrency(grandTotal)}\nCountry: ${currentCountryMeta.name}\nPayment: ${paymentMethod.toUpperCase()}\nTID: ${manualTid || '-'}\nName: ${buyerName || 'Customer'}\nPhone: ${buyerPhone || '-'}\nCity: ${city || '-'}\nAddress: ${shippingAddress || '-'}`;
-  }, [
-    buyerName,
-    buyerPhone,
-    cart,
-    cartShipping,
-    cartSubtotal,
-    city,
-    currentCountryMeta.name,
-    formatCurrency,
-    grandTotal,
-    manualTid,
-    paymentMethod,
-    shippingAddress,
-  ]);
+  const hasDemoCartItems = useMemo(() => cart.some((item) => isDemoCartItem(item)), [cart]);
 
   const isBuyerWalletSelected = paymentMethod === 'buyer_wallet';
+  const isCodSelected = paymentMethod === 'cod' && isCodEnabled;
+  const requiresManualProof = !isBuyerWalletSelected && !isCodSelected;
   const hasEnoughBuyerWallet = buyerWalletBalance >= grandTotal && grandTotal > 0;
-  const hasEnabledPayment = isBuyerWalletSelected ? hasEnoughBuyerWallet : configuredManualMethods.length > 0;
+  const hasEnabledPayment = isBuyerWalletSelected
+    ? hasEnoughBuyerWallet
+    : isCodSelected || configuredManualMethods.length > 0;
   const manualProofComplete = isBuyerWalletSelected
     ? hasEnoughBuyerWallet
-    : Boolean(selectedManualAccount && manualTid.trim().length > 0 && manualScreenshot.length > 0);
+    : isCodSelected
+      ? true
+      : Boolean(selectedManualAccount && manualTid.trim().length > 0 && manualScreenshot.length > 0);
 
   const localizeMethodLabel = (methodId: string) => {
+    if (methodId === 'cod') return 'Cash on Delivery (COD)';
     if (methodId === 'jazzcash') return ap.jazzcash;
     if (methodId === 'easypaisa') return ap.easypaisa;
     if (methodId === 'bank') return ap.bankTransfer;
@@ -238,7 +236,7 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
         );
         return;
       }
-    } else {
+    } else if (!isCodSelected) {
       if (!selectedManualAccount) {
         showToast(ap.errSelectPaymentMethod, 'error');
         return;
@@ -263,9 +261,11 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
         postalCode: postalCode.trim(),
         paymentMethod: isBuyerWalletSelected
           ? 'buyer_wallet'
-          : (selectedManualAccount!.id as ManualPaymentMethodId),
+          : isCodSelected
+            ? 'cod'
+            : (selectedManualAccount!.id as ManualPaymentMethodId),
         easyReturn,
-        ...(isBuyerWalletSelected
+        ...(isBuyerWalletSelected || isCodSelected
           ? {}
           : { tid: manualTid.trim(), paymentScreenshotUrl: manualScreenshot }),
       });
@@ -289,6 +289,11 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
           <h1 className="font-display font-extrabold text-2xl text-slate-900 mb-2">
             {ap.orderSubmittedTitle}
           </h1>
+          {isDemoOrderRecord(confirmedOrder) && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold mb-3">
+              DEMO ORDER (Display Only — Not saved to real orders collection)
+            </div>
+          )}
           <p className="text-sm text-slate-600 mb-2">
             {ap.orderIdLabel}: <strong className="font-mono text-slate-900" dir="ltr">{confirmedOrder.id}</strong>
           </p>
@@ -314,17 +319,6 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
             >
               {ap.viewMyOrders}
             </button>
-            <a
-              href={buildWhatsAppOrderUrl(
-                `Assalam-o-Alaikum ABBASIHUB! Confirming my Order ${confirmedOrder.id} (${confirmedOrder.country || currentCountryMeta.name}) for ${formatCurrency(confirmedOrder.grandTotal)}. TID: ${confirmedOrder.tid || '-'}.`,
-              )}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="h-10 px-5 rounded-lg bg-[#16A34A] text-white text-sm font-semibold flex items-center gap-1.5 hover:bg-[#15803D]"
-            >
-              <MessageCircle className="w-4 h-4" />
-              {ap.confirmOnWhatsApp}
-            </a>
             <button
               onClick={() => navigate('home')}
               className="h-10 px-5 rounded-lg border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
@@ -447,6 +441,11 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
           </div>
         ) : (
           <form id="checkout-form" onSubmit={handleCheckoutSubmit} className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-5">
+            {hasDemoCartItems && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                <strong>Demo Checkout (Display Only):</strong> Your cart contains demo product(s). Submitting will simulate a display-only demo order and will <strong>not</strong> write to real orders or deduct your real Buyer Wallet balance.
+              </div>
+            )}
             {!firebaseUser && (
               <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between gap-3 flex-wrap">
                 <div className="text-sm text-slate-800">
@@ -627,7 +626,37 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                 </label>
               )}
 
-              {configuredManualMethods.length === 0 && !firebaseUser ? (
+              {/* Priority 1: Cash on Delivery (COD) when enabled for selected country */}
+              {isCodEnabled && (
+                <label
+                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs transition-colors cursor-pointer ${
+                    isCodSelected
+                      ? 'border-[#0B5ED7] bg-blue-50 ring-1 ring-[#0B5ED7]/30'
+                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      checked={isCodSelected}
+                      onChange={() => setPaymentMethod('cod')}
+                      className="accent-[#0B5ED7] shrink-0"
+                    />
+                    <span className="min-w-0">
+                      <span className="font-bold text-slate-900">Cash on Delivery (COD)</span>
+                      <span className="block text-[11px] text-slate-500 mt-0.5">
+                        Pay in cash when your parcel arrives at your doorstep.
+                      </span>
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                    ACTIVE
+                  </span>
+                </label>
+              )}
+
+              {configuredManualMethods.length === 0 && !firebaseUser && !isCodEnabled ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
                   {ap.noManualMethodsConfigured}
                 </div>
@@ -662,7 +691,7 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                     </div>
                   )}
 
-                  {!isBuyerWalletSelected && (
+                  {requiresManualProof && (
                     <>
                       <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                         {ap.cardComingSoonLabel}: <strong>{ap.cardComingSoonValue}</strong>
@@ -823,23 +852,18 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                 <Lock className="w-4 h-4" />
                 {isOffline ? 'Reconnect to Place Order' : placing ? 'Placing Order...' : t.placeOrder}
               </button>
-              {!isOffline && hasEnabledPayment && !manualProofComplete && (
+              {!isOffline && isBuyerWalletSelected && !hasEnoughBuyerWallet && (
+                <p className="text-[11px] text-amber-700 text-center">
+                  Insufficient Buyer Wallet balance. Add money to Buyer Wallet or choose another payment method.
+                </p>
+              )}
+              {!isOffline && requiresManualProof && hasEnabledPayment && !manualProofComplete && (
                 <p className="text-[11px] text-amber-700 text-center">
                   Enter TID and upload payment screenshot to enable Place Order.
                 </p>
               )}
             </div>
           )}
-
-          <a
-            href={buildWhatsAppOrderUrl(whatsappSummary)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full h-10 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold flex items-center justify-center gap-2"
-          >
-            <MessageCircle className="w-4 h-4" />
-            {t.orderOnWhatsApp}
-          </a>
 
           <p className="text-[11px] text-slate-500 text-center">
             Each seller ships independently and earns net payout after marketplace commission deduction.

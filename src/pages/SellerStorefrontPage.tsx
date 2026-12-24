@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Check, MapPin, MessageCircle, MessageSquare, RotateCcw, Star, Store } from 'lucide-react';
+import { Check, MapPin, MessageSquare, RotateCcw, Star, Store } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { ProductCard } from '../components/ProductCard';
-import { SellerChatBox, buildWhatsAppDirectUrl } from '../components/SellerChatBox';
+import { SellerChatBox } from '../components/SellerChatBox';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 
 export const SellerStorefrontPage: React.FC = () => {
@@ -35,7 +35,6 @@ export const SellerStorefrontPage: React.FC = () => {
     );
   }
 
-  const sellerWhatsApp = (seller.whatsappNumber || '').trim();
   const chatId = firebaseUser ? `${seller.sellerId}_${firebaseUser.uid}` : '';
 
   return (
@@ -121,21 +120,6 @@ export const SellerStorefrontPage: React.FC = () => {
               <MessageSquare className="w-4 h-4" />
               Chat Here
             </button>
-
-            {sellerWhatsApp && (
-              <a
-                href={buildWhatsAppDirectUrl(
-                  sellerWhatsApp,
-                  `Assalam-o-Alaikum! I have an inquiry regarding ${seller.storeName} on ABBASIHUB.`,
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-10 px-4 rounded-lg bg-[#16A34A] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-[#15803D]"
-              >
-                <MessageCircle className="w-4 h-4" />
-                WhatsApp
-              </a>
-            )}
           </div>
         </div>
       </div>

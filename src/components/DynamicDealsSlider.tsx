@@ -3,6 +3,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { ArrowRight, ChevronLeft, ChevronRight, Flame } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { sanitizeDealsSliderConfig } from '../lib/externalImageUpload';
+import { buildBannerOverlayBackground } from '../lib/bannerSettings';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { DealBannerSlide, DealsSliderConfig } from '../types/marketplace';
@@ -46,7 +47,12 @@ function openDealLink(
 
 export const DynamicDealsSlider: React.FC = () => {
   const { navigate, t } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { config, bannerSettings } = useSiteConfig();
+  const flashStyle = bannerSettings.flashDeal;
+  const flashOverlayBg = useMemo(
+    () => buildBannerOverlayBackground(flashStyle, 'to-bottom'),
+    [flashStyle],
+  );
 
   const [dealsConfig, setDealsConfig] = useState<DealsSliderConfig | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -218,11 +224,25 @@ export const DynamicDealsSlider: React.FC = () => {
               aria-hidden={!isCurrent}
             >
               {deal.imageUrl && (
-                <img
-                  src={deal.imageUrl}
-                  alt={deal.title}
-                  loading={idx === 0 ? 'eager' : 'lazy'}
-                  className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none"
+                <>
+                  <img
+                    src={deal.imageUrl}
+                    alt={deal.title}
+                    loading={idx === 0 ? 'eager' : 'lazy'}
+                    className="absolute inset-0 w-full h-full object-cover opacity-100 pointer-events-none"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none"
+                    style={{ background: flashOverlayBg }}
+                  />
+                </>
+              )}
+              {!deal.imageUrl && (
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 pointer-events-none"
+                  style={{ background: flashOverlayBg }}
                 />
               )}
 
@@ -245,17 +265,26 @@ export const DynamicDealsSlider: React.FC = () => {
                     {deal.discountPercent ? `${deal.discountPercent} OFF` : config.offerBanner.badge || t.todaysDeals}
                   </div>
                   <h2
-                    className={`font-display font-extrabold text-2xl sm:text-3xl leading-tight text-slate-900 mb-1 ${
+                    className={`font-display font-extrabold text-2xl sm:text-3xl leading-tight mb-1 ${
                       isCurrent ? 'home-deal-heading-in' : ''
                     }`}
+                    style={{
+                      color: flashStyle.textColor,
+                      textShadow: deal.imageUrl ? '0 1px 6px rgba(0, 0, 0, 0.45)' : undefined,
+                    }}
                   >
                     {deal.title}
                   </h2>
                   {deal.subtitle && (
                     <p
-                      className={`text-xs sm:text-sm text-slate-900/85 leading-relaxed ${
+                      className={`text-xs sm:text-sm leading-relaxed ${
                         isCurrent ? 'home-deal-sub-in' : ''
                       }`}
+                      style={{
+                        color: flashStyle.textColor,
+                        opacity: 0.94,
+                        textShadow: deal.imageUrl ? '0 1px 4px rgba(0, 0, 0, 0.4)' : undefined,
+                      }}
                     >
                       {deal.subtitle}
                     </p>
@@ -277,10 +306,10 @@ export const DynamicDealsSlider: React.FC = () => {
                 type="button"
                 tabIndex={isCurrent ? 0 : -1}
                 onClick={() => openDealLink(deal.buttonLink, navigate)}
-                className={`relative z-10 w-full md:w-auto px-6 h-10 rounded-lg text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95 shrink-0 ${
+                className={`relative z-10 w-full md:w-auto px-6 h-10 rounded-lg text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95 shrink-0 shadow-sm ${
                   isCurrent ? 'home-hero-cta-in' : ''
                 }`}
-                style={{ backgroundColor: config.theme.buttonColor }}
+                style={{ backgroundColor: flashStyle.buttonColor || config.theme.buttonColor }}
               >
                 {deal.buttonText || t.shopDeals} <ArrowRight className="w-3.5 h-3.5" />
               </button>

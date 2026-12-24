@@ -26,10 +26,19 @@ import { formatAppString } from '../../i18n/appTranslations';
 import { formatAdminDualAmount } from '../../lib/currency';
 import { exportToCsv, formatPkr } from '../../lib/adminPermissions';
 import {
+  getEffectivePaymentStatus,
   getManualMethodLabel,
   getOrderPaymentStatusBadge,
 } from '../../lib/manualPayments';
 import { getBuyerWalletBalance } from '../../lib/walletBalances';
+import { isDemoOrderRecord } from '../../data/demoCatalog';
+import {
+  callAdminApproveWalletTopUp,
+  callAdminProcessRefund,
+  callAdminUpdateOrderStatus,
+  callAdminVerifyOrderPayment,
+  USE_CLOUD_FUNCTIONS,
+} from '../../lib/secureBackend';
 import {
   DisputeRecord,
   ManualWalletTransaction,
@@ -108,6 +117,10 @@ export const OrdersManagementPanel: React.FC<{
     order: MarketplaceOrder,
     decision: 'approve' | 'reject',
   ) => {
+    if (isDemoOrderRecord(order)) {
+      showToast('Demo orders are display-only and cannot modify real order records.', 'info');
+      return;
+    }
     if (decision === 'approve' && order.paymentStatus === 'paid') return;
     if (
       decision === 'reject' &&
@@ -119,6 +132,58 @@ export const OrdersManagementPanel: React.FC<{
     setProcessingPaymentId(order.id);
     const now = new Date().toISOString();
     try {
+      if (USE_CLOUD_FUNCTIONS) {
+        await callAdminVerifyOrderPayment({ orderId: order.id, decision });
+        const notifySellerFn = onNotifySeller || onNotify;
+        if (decision === 'approve') {
+          const sellerOwnerIds = new Set<string>();
+          for (const so of sellerOrders.filter((s) => s.orderId === order.id)) {
+            if (so.sellerOwnerId) sellerOwnerIds.add(so.sellerOwnerId);
+          }
+          await Promise.all(
+            Array.from(sellerOwnerIds).map((ownerId) =>
+              notifySellerFn(
+                ownerId,
+                'order',
+                formatAppString(ap.sellerShipNowTitle, { orderId: order.id }),
+                ap.sellerShipNowMessage,
+              ),
+            ),
+          );
+          await onNotify(
+            order.buyerId,
+            'order',
+            formatAppString(ap.buyerPaymentApprovedTitle, { orderId: order.id }),
+            ap.buyerPaymentApprovedMessage,
+          );
+        } else {
+          await onNotify(
+            order.buyerId,
+            'order',
+            formatAppString(ap.buyerPaymentRejectedTitle, { orderId: order.id }),
+            ap.buyerPaymentRejectedMessage,
+          );
+        }
+        setSelected((prev) =>
+          prev?.id === order.id
+            ? {
+                ...prev,
+                paymentStatus: decision === 'approve' ? 'paid' : 'payment_rejected',
+                paymentApprovedByAdmin: decision === 'approve',
+              }
+            : prev,
+        );
+        showToast(
+          formatAppString(
+            decision === 'approve' ? ap.approveOrderPaymentToast : ap.rejectOrderPaymentToast,
+            { orderId: order.id },
+          ),
+          decision === 'approve' ? 'success' : 'info',
+        );
+        onRefresh();
+        return;
+      }
+
       if (decision === 'approve') {
         await updateDoc(doc(db, 'orders', order.id), {
           paymentStatus: 'paid',
@@ -213,11 +278,54 @@ export const OrdersManagementPanel: React.FC<{
   };
 
   const updateOrderStatus = async (order: MarketplaceOrder, nextStatus: MarketplaceOrder['orderStatus']) => {
+    if (isDemoOrderRecord(order)) {
+      showToast('Demo orders are display-only and cannot modify real order records.', 'info');
+      return;
+    }
     const now = new Date().toISOString();
     const history = [
       ...(order.statusHistory || []),
       { status: nextStatus, updatedBy: adminEmail, timestamp: now },
     ].slice(-25);
+
+    if (USE_CLOUD_FUNCTIONS) {
+      try {
+        const res = await callAdminUpdateOrderStatus({ orderId: order.id, orderStatus: nextStatus });
+        const refundedAmt = Number(res.refundedAmount || 0);
+        await onNotify(
+          order.buyerId,
+          'order',
+          `Order ${order.id} Updated`,
+          refundedAmt > 0
+            ? `Your order is now ${nextStatus.replace(/_/g, ' ')}. PKR ${refundedAmt.toLocaleString()} has been refunded to your Buyer Wallet.`
+            : `Your order status is now ${nextStatus.replace(/_/g, ' ')}.`,
+        );
+        setSelected((prev) =>
+          prev?.id === order.id
+            ? {
+                ...prev,
+                orderStatus: nextStatus,
+                statusHistory: history,
+                ...(refundedAmt > 0 ? { paymentStatus: 'refunded', buyerWalletRefunded: true } : {}),
+              }
+            : prev,
+        );
+        showToast(
+          refundedAmt > 0
+            ? `Order ${order.id} updated to ${nextStatus} & refunded PKR ${refundedAmt.toLocaleString()} to Buyer Wallet.`
+            : `Order ${order.id} updated to ${nextStatus}.`,
+          'success',
+        );
+        onRefresh();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not update order status.', 'error');
+      }
+      return;
+    }
+
+    const isCodOrder = String(order.paymentMethod || '').toLowerCase() === 'cod';
+    const shouldMarkCodPaid = nextStatus === 'delivered' && isCodOrder && order.paymentStatus !== 'paid';
+
     const shouldRefundBuyer =
       (nextStatus === 'cancelled' || nextStatus === 'refunded') &&
       order.paymentStatus === 'paid' &&
@@ -227,6 +335,7 @@ export const OrdersManagementPanel: React.FC<{
 
     try {
       let refundedAmount = 0;
+      let totalCreditedSellerAmt = 0;
       if (shouldRefundBuyer) {
         const orderRef = doc(db, 'orders', order.id);
         const buyerRef = doc(db, 'users', order.buyerId);
@@ -277,15 +386,83 @@ export const OrdersManagementPanel: React.FC<{
       } else {
         await updateDoc(doc(db, 'orders', order.id), {
           orderStatus: nextStatus,
+          ...(shouldMarkCodPaid ? { paymentStatus: 'paid' } : {}),
           statusHistory: history,
           updatedAt: now,
         });
+
+        if (nextStatus === 'delivered' && isCodOrder) {
+          const relatedSubOrders = sellerOrders.filter(
+            (so) => so.orderId === order.id && so.fulfillmentStatus !== 'cancelled',
+          );
+          for (const so of relatedSubOrders) {
+            const subRef = doc(db, 'sellerOrders', so.id);
+            const earnTxId = `WTX-EARN-${so.id}`;
+            const earnTxRef = doc(db, 'wallet_transactions', earnTxId);
+            const sellerUserRef = so.sellerOwnerId ? doc(db, 'users', so.sellerOwnerId) : null;
+            await runTransaction(db, async (tx) => {
+              const snaps = sellerUserRef
+                ? await Promise.all([tx.get(subRef), tx.get(earnTxRef), tx.get(sellerUserRef)])
+                : await Promise.all([tx.get(subRef), tx.get(earnTxRef)]);
+              const soSnap = snaps[0];
+              const txSnap = snaps[1];
+              const uSnap = sellerUserRef ? snaps[2] : null;
+              if (!soSnap.exists()) return;
+              const latestSo = soSnap.data() as SellerOrder;
+              const netAmt = Math.max(0, Math.round((Number(latestSo.sellerNetAmount) || 0) * 100) / 100);
+              const canCredit =
+                !latestSo.sellerWalletCredited &&
+                !txSnap.exists() &&
+                netAmt > 0 &&
+                Boolean(sellerUserRef && uSnap && uSnap.exists());
+
+              if (canCredit && sellerUserRef) {
+                tx.update(sellerUserRef, {
+                  sellerWalletBalance: increment(netAmt),
+                  lastCreditedSellerOrderId: so.id,
+                  updatedAt: now,
+                });
+                tx.set(earnTxRef, {
+                  id: earnTxId,
+                  sellerOrderId: so.id,
+                  orderId: latestSo.orderId,
+                  userId: latestSo.sellerOwnerId,
+                  walletType: 'seller',
+                  type: 'seller_earning',
+                  amount: netAmt,
+                  method: 'cod',
+                  note: `COD payment received for delivered order #${latestSo.orderId}`,
+                  status: 'completed',
+                  createdAt: now,
+                });
+                totalCreditedSellerAmt += netAmt;
+                tx.update(subRef, {
+                  fulfillmentStatus: 'delivered',
+                  paymentStatus: 'paid',
+                  sellerWalletCredited: true,
+                  sellerWalletCreditedAt: now,
+                  updatedAt: now,
+                });
+              } else {
+                tx.update(subRef, {
+                  fulfillmentStatus: 'delivered',
+                  paymentStatus: 'paid',
+                  updatedAt: now,
+                });
+              }
+            });
+          }
+        }
       }
 
       const logDetails =
         refundedAmount > 0
           ? `Status changed to ${nextStatus} & refunded PKR ${refundedAmount} to Buyer Wallet`
-          : `Status changed to ${nextStatus}`;
+          : totalCreditedSellerAmt > 0
+            ? `Status changed to ${nextStatus}, COD marked Paid & released PKR ${totalCreditedSellerAmt} to Seller Wallet`
+            : shouldMarkCodPaid
+              ? `Status changed to ${nextStatus} & COD payment marked Paid`
+              : `Status changed to ${nextStatus}`;
       await onLog('order_status_updated', 'order', order.id, logDetails);
       await onNotify(
         order.buyerId,
@@ -301,6 +478,7 @@ export const OrdersManagementPanel: React.FC<{
               ...prev,
               orderStatus: nextStatus,
               statusHistory: history,
+              ...(shouldMarkCodPaid ? { paymentStatus: 'paid' as const } : {}),
               ...(refundedAmount > 0 ? { paymentStatus: 'refunded', buyerWalletRefunded: true } : {}),
             }
           : prev,
@@ -308,7 +486,11 @@ export const OrdersManagementPanel: React.FC<{
       showToast(
         refundedAmount > 0
           ? `Order ${order.id} updated to ${nextStatus} & refunded PKR ${refundedAmount.toLocaleString()} to Buyer Wallet.`
-          : `Order ${order.id} updated to ${nextStatus}.`,
+          : totalCreditedSellerAmt > 0
+            ? `Order ${order.id} delivered, COD marked Paid & released PKR ${totalCreditedSellerAmt.toLocaleString()} to Seller Wallet.`
+            : shouldMarkCodPaid
+              ? `Order ${order.id} delivered & COD payment marked Paid.`
+              : `Order ${order.id} updated to ${nextStatus}.`,
         'success',
       );
       onRefresh();
@@ -319,39 +501,52 @@ export const OrdersManagementPanel: React.FC<{
 
   const updateSubOrderStatus = async (so: SellerOrder, nextStatus: SellerOrder['fulfillmentStatus']) => {
     const now = new Date().toISOString();
+    const isCodSub =
+      String(so.paymentMethod || selected?.paymentMethod || '').toLowerCase() === 'cod';
     try {
       let creditedSellerAmt = 0;
-      if (nextStatus === 'delivered' && !so.sellerWalletCredited && so.sellerOwnerId) {
+      if (nextStatus === 'delivered' && so.sellerOwnerId) {
         const subRef = doc(db, 'sellerOrders', so.id);
         const sellerUserRef = doc(db, 'users', so.sellerOwnerId);
         const earnTxId = `WTX-EARN-${so.id}`;
         const earnTxRef = doc(db, 'wallet_transactions', earnTxId);
 
         await runTransaction(db, async (tx) => {
-          const [soSnap, uSnap] = await Promise.all([tx.get(subRef), tx.get(sellerUserRef)]);
+          const [soSnap, txSnap, uSnap] = await Promise.all([
+            tx.get(subRef),
+            tx.get(earnTxRef),
+            tx.get(sellerUserRef),
+          ]);
           if (!soSnap.exists()) throw new Error('Seller sub-order not found.');
           const latestSo = soSnap.data() as SellerOrder;
-          const netAmt = Math.max(0, Number(latestSo.sellerNetAmount) || 0);
+          const netAmt = Math.max(0, Math.round((Number(latestSo.sellerNetAmount) || 0) * 100) / 100);
+          const codOrder = isCodSub || String(latestSo.paymentMethod || '').toLowerCase() === 'cod';
 
-          if (!latestSo.sellerWalletCredited && netAmt > 0 && uSnap.exists()) {
+          if (!latestSo.sellerWalletCredited && !txSnap.exists() && netAmt > 0 && uSnap.exists()) {
             tx.update(sellerUserRef, {
               sellerWalletBalance: increment(netAmt),
+              lastCreditedSellerOrderId: so.id,
               updatedAt: now,
             });
             tx.set(earnTxRef, {
               id: earnTxId,
+              sellerOrderId: so.id,
+              orderId: latestSo.orderId,
               userId: latestSo.sellerOwnerId,
               walletType: 'seller',
               type: 'seller_earning',
               amount: netAmt,
-              method: 'escrow',
-              note: `Delivered order #${latestSo.orderId}`,
+              method: codOrder ? 'cod' : 'escrow',
+              note: codOrder
+                ? `COD payment received for delivered order #${latestSo.orderId}`
+                : `Delivered order #${latestSo.orderId}`,
               status: 'completed',
               createdAt: now,
             });
             creditedSellerAmt = netAmt;
             tx.update(subRef, {
               fulfillmentStatus: 'delivered',
+              ...(codOrder ? { paymentStatus: 'paid' } : {}),
               sellerWalletCredited: true,
               sellerWalletCreditedAt: now,
               updatedAt: now,
@@ -359,10 +554,28 @@ export const OrdersManagementPanel: React.FC<{
           } else {
             tx.update(subRef, {
               fulfillmentStatus: 'delivered',
+              ...(codOrder ? { paymentStatus: 'paid' } : {}),
               updatedAt: now,
             });
           }
         });
+
+        const siblingSubOrders = sellerOrders.filter((s) => s.orderId === so.orderId);
+        const allSiblingsDelivered =
+          siblingSubOrders.length > 0 &&
+          siblingSubOrders.every(
+            (s) =>
+              s.id === so.id ||
+              s.fulfillmentStatus === 'delivered' ||
+              s.fulfillmentStatus === 'cancelled',
+          );
+        if (allSiblingsDelivered && isCodSub) {
+          await updateDoc(doc(db, 'orders', so.orderId), {
+            orderStatus: 'delivered',
+            paymentStatus: 'paid',
+            updatedAt: now,
+          });
+        }
       } else {
         await updateDoc(doc(db, 'sellerOrders', so.id), {
           fulfillmentStatus: nextStatus,
@@ -418,7 +631,10 @@ export const OrdersManagementPanel: React.FC<{
                 o.buyerPhone,
                 o.city,
                 o.paymentMethod,
-                o.paymentStatus,
+                getEffectivePaymentStatus(
+                  o,
+                  sellerOrders.filter((s) => s.orderId === o.id),
+                ),
                 o.tid || o.paymentTid || '',
                 o.orderStatus,
                 o.grandTotal,
@@ -496,7 +712,11 @@ export const OrdersManagementPanel: React.FC<{
                 <tr><td colSpan={6} className="px-4 py-10 text-center text-xs text-slate-400">No orders found.</td></tr>
               ) : (
                 paged.map((o) => {
-                  const pBadge = getOrderPaymentStatusBadge(o.paymentStatus);
+                  const effPay = getEffectivePaymentStatus(
+                    o,
+                    sellerOrders.filter((s) => s.orderId === o.id),
+                  );
+                  const pBadge = getOrderPaymentStatusBadge(effPay, o.paymentMethod);
                   const orderTid = o.tid || o.paymentTid || '';
                   const orderShot = o.paymentScreenshotUrl || o.screenshotUrl || '';
                   const isPendingPayment =
@@ -612,9 +832,18 @@ export const OrdersManagementPanel: React.FC<{
                 <div>Method: <span className="uppercase font-semibold">{selected.paymentMethod}</span></div>
                 <div>
                   Payment Status:{' '}
-                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${getOrderPaymentStatusBadge(selected.paymentStatus).className}`}>
-                    {getOrderPaymentStatusBadge(selected.paymentStatus).label}
-                  </span>
+                  {(() => {
+                    const effPay = getEffectivePaymentStatus(
+                      selected,
+                      sellerOrders.filter((s) => s.orderId === selected.id),
+                    );
+                    const badge = getOrderPaymentStatusBadge(effPay, selected.paymentMethod);
+                    return (
+                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 {(selected.tid || selected.paymentTid) && (
                   <div className="font-mono">TID: <strong>{selected.tid || selected.paymentTid}</strong></div>
@@ -662,7 +891,21 @@ export const OrdersManagementPanel: React.FC<{
               {sellerOrders.filter((s) => s.orderId === selected.id).map((so) => (
                 <div key={so.id} className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-slate-100 pb-2">
                   <div>
-                    <div className="font-bold">{so.sellerName}</div>
+                    <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                      <span>{so.sellerName}</span>
+                      {(() => {
+                        const soPay = getEffectivePaymentStatus(so);
+                        const soBadge = getOrderPaymentStatusBadge(
+                          soPay,
+                          so.paymentMethod || selected.paymentMethod,
+                        );
+                        return (
+                          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${soBadge.className}`}>
+                            {soBadge.label}
+                          </span>
+                        );
+                      })()}
+                    </div>
                     <div className="text-[11px] text-slate-500">Net: {formatPkr(so.sellerNetAmount)} · Comm: {formatPkr(so.commissionAmount)}</div>
                   </div>
                   <select
@@ -751,18 +994,101 @@ export const ReturnsRefundsPanel: React.FC<{
   const updateReturn = async (rec: DisputeRecord, patch: Partial<DisputeRecord>, actionLabel: string) => {
     const now = new Date().toISOString();
     try {
+      if (USE_CLOUD_FUNCTIONS && (actionLabel === 'refund_confirmed' || actionLabel === 'return_rejected')) {
+        const res = await callAdminProcessRefund({
+          orderId: rec.orderId,
+          disputeId: rec.id,
+          approve: actionLabel === 'refund_confirmed',
+          note: note.trim() || undefined,
+          refundReferenceId: refId.trim() || undefined,
+        });
+        setActive(null); setNote(''); setRefId('');
+        showToast(
+          res.refundedAmount > 0
+            ? `Refund confirmed: PKR ${res.refundedAmount.toLocaleString()} credited to Buyer Wallet.`
+            : `Return updated: ${actionLabel.replace(/_/g, ' ')}.`,
+          'success',
+        );
+        onRefresh();
+        return;
+      }
+
       const history = [
         ...(rec.history || []),
         { action: actionLabel, note: note || undefined, actor: 'admin', timestamp: now },
       ].slice(-20);
-      await updateDoc(doc(db, 'disputes', rec.id), { ...patch, history, updatedAt: now });
-      await onLog(actionLabel, 'return', rec.id, `${actionLabel} on ${rec.orderId}`);
-      await onNotify(rec.buyerId, 'refund', `Return Update (${rec.orderId})`, `Status updated: ${actionLabel.replace(/_/g, ' ')}.`);
+
+      let refundedAmount = 0;
+      if (actionLabel === 'refund_confirmed' && rec.orderId) {
+        const disputeRef = doc(db, 'disputes', rec.id);
+        const orderRef = doc(db, 'orders', rec.orderId);
+        const buyerRef = doc(db, 'users', rec.buyerId);
+        const refundTxId = `WTX-REFUND-${rec.orderId}`;
+        const refundTxRef = doc(db, 'wallet_transactions', refundTxId);
+
+        await runTransaction(db, async (tx) => {
+          const [oSnap, uSnap] = await Promise.all([tx.get(orderRef), tx.get(buyerRef)]);
+          if (oSnap.exists()) {
+            const ord = oSnap.data() as MarketplaceOrder;
+            if (ord.paymentStatus === 'paid' && !ord.buyerWalletRefunded && Number(ord.grandTotal) > 0 && uSnap.exists()) {
+              const amt = Number(ord.grandTotal) || 0;
+              const nextBal = getBuyerWalletBalance(uSnap.data()) + amt;
+              tx.update(buyerRef, { buyerWalletBalance: nextBal, updatedAt: now });
+              tx.set(refundTxRef, {
+                id: refundTxId,
+                userId: rec.buyerId,
+                walletType: 'buyer',
+                type: 'refund',
+                amount: amt,
+                method: ord.paymentMethod || 'buyer_wallet',
+                adminTid: refId.trim(),
+                note: `Refund approved for order #${rec.orderId}`,
+                status: 'completed',
+                createdAt: now,
+              });
+              refundedAmount = amt;
+              tx.update(orderRef, {
+                orderStatus: 'refunded',
+                paymentStatus: 'refunded',
+                buyerWalletRefunded: true,
+                updatedAt: now,
+              });
+            } else {
+              tx.update(orderRef, { orderStatus: 'refunded', updatedAt: now });
+            }
+          }
+          tx.update(disputeRef, { ...patch, history, updatedAt: now });
+        });
+      } else {
+        await updateDoc(doc(db, 'disputes', rec.id), { ...patch, history, updatedAt: now });
+      }
+
+      await onLog(
+        actionLabel,
+        'return',
+        rec.id,
+        refundedAmount > 0
+          ? `${actionLabel} on ${rec.orderId} & credited PKR ${refundedAmount} to Buyer Wallet`
+          : `${actionLabel} on ${rec.orderId}`,
+      );
+      await onNotify(
+        rec.buyerId,
+        'refund',
+        `Return Update (${rec.orderId})`,
+        refundedAmount > 0
+          ? `Refund confirmed: PKR ${refundedAmount.toLocaleString()} credited to your Buyer Wallet.`
+          : `Status updated: ${actionLabel.replace(/_/g, ' ')}.`,
+      );
       setActive(null); setNote(''); setRefId('');
-      showToast(`Return updated: ${actionLabel.replace(/_/g, ' ')}.`, 'success');
+      showToast(
+        refundedAmount > 0
+          ? `Refund confirmed & PKR ${refundedAmount.toLocaleString()} credited to Buyer Wallet.`
+          : `Return updated: ${actionLabel.replace(/_/g, ' ')}.`,
+        'success',
+      );
       onRefresh();
-    } catch {
-      showToast('Failed to update return request.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update return request.', 'error');
     }
   };
 
@@ -994,6 +1320,21 @@ export const PaymentsTransactionsPanel: React.FC<{
     setBusyId(req.id);
     const now = new Date().toISOString();
     try {
+      if (USE_CLOUD_FUNCTIONS) {
+        await callAdminApproveWalletTopUp({
+          txId: req.id,
+          decision: decision === 'approve' ? 'approved' : 'rejected',
+        });
+        showToast?.(
+          decision === 'approve'
+            ? `Deposit PKR ${req.amount.toLocaleString()} approved & credited instantly!`
+            : `Deposit request ${req.id} rejected.`,
+          decision === 'approve' ? 'success' : 'info',
+        );
+        onRefresh?.();
+        return;
+      }
+
       if (decision === 'approve') {
         const topupRef = doc(db, 'wallet_topups', req.id);
         const userRef = doc(db, 'users', req.userId);

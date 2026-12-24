@@ -26,6 +26,45 @@ export type AppView =
   | 'signup'
   | 'forgot-password';
 
+export type BuyerAccountSection =
+  | 'menu'
+  | 'orders'
+  | 'wallet'
+  | 'profile'
+  | 'addresses'
+  | 'payment-methods'
+  | 'wishlist'
+  | 'messages'
+  | 'notifications';
+
+export type SellerNavTab =
+  | 'overview'
+  | 'analytics'
+  | 'reports'
+  | 'health'
+  | 'add-product'
+  | 'products'
+  | 'inventory'
+  | 'orders'
+  | 'shipping'
+  | 'returns'
+  | 'payouts'
+  | 'wallet'
+  | 'transactions'
+  | 'payout-history'
+  | 'sponsored'
+  | 'campaigns'
+  | 'coupons'
+  | 'messages'
+  | 'reviews'
+  | 'feedback'
+  | 'verification'
+  | 'settings'
+  | 'team'
+  | 'support'
+  | 'notifications'
+  | 'account';
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -126,6 +165,8 @@ export interface ProductSpec {
   value: string;
 }
 
+export type FulfillmentMode = 'FBM' | 'FBA';
+
 export interface Product {
   id: string;
   sellerId: string;
@@ -162,6 +203,7 @@ export interface Product {
   isNewArrival?: boolean;
   shippingFee: number;
   deliveryEstimate: string;
+  fulfillmentMode?: FulfillmentMode;
   isSample?: boolean;
   isSponsored?: boolean;
   sponsoredCampaignId?: string;
@@ -184,6 +226,7 @@ export interface CartItem {
   imageUrl?: string;
   visualKey?: string;
   commissionRate?: number;
+  fulfillmentMode?: FulfillmentMode;
 }
 
 export type PaymentMethod =
@@ -289,6 +332,7 @@ export interface MarketplaceOrder {
     | 'refunded';
   easyReturn?: boolean;
   collectedByAdmin?: boolean;
+  fulfillmentMode?: FulfillmentMode;
   subtotal: number;
   shippingTotal: number;
   grandTotal: number;
@@ -305,6 +349,7 @@ export interface MarketplaceOrder {
   couponCode?: string;
   discountAmount?: number;
   buyerWalletRefunded?: boolean;
+  isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -325,7 +370,9 @@ export interface SellerOrder {
   commissionAmount: number;
   sellerNetAmount: number;
   paymentMethod?: PaymentMethod;
+  paymentStatus?: MarketplaceOrder['paymentStatus'];
   collectedByAdmin?: boolean;
+  fulfillmentMode?: FulfillmentMode;
   fulfillmentStatus:
     | 'pending'
     | 'placed'
@@ -341,6 +388,7 @@ export interface SellerOrder {
   trackingNumber?: string;
   sellerWalletCredited?: boolean;
   sellerWalletCreditedAt?: string;
+  isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -355,6 +403,10 @@ export interface ProductReview {
   rating: number;
   comment: string;
   verifiedPurchase: boolean;
+  sellerReply?: string;
+  sellerRepliedAt?: string;
+  isDemo?: boolean;
+  updatedAt?: string;
   createdAt: string;
 }
 
@@ -384,6 +436,7 @@ export interface DisputeRecord {
   sellerOrderId?: string;
   buyerId: string;
   sellerId?: string;
+  sellerOwnerId?: string;
   type: 'return' | 'refund' | 'complaint';
   reason: string;
   status: 'open' | 'investigating' | 'resolved' | 'rejected' | 'escalated';
@@ -587,6 +640,7 @@ export type AdminMenuId =
   | 'coupons'
   | 'analytics'
   | 'website'
+  | 'appearance'
   | 'notifications'
   | 'support'
   | 'admins'
@@ -763,6 +817,7 @@ export interface GeneralSettingsConfig {
   featuredCategoryIds?: string[];
   featuredSellerIds?: string[];
   categoryCommissionRates?: Record<string, number>;
+  fbaEnabled?: boolean;
   updatedAt: string;
 }
 

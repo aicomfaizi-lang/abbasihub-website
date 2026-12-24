@@ -1,31 +1,6 @@
-import { Product, ProductReview, SellerOrder, SellerStore } from '../../types/marketplace';
+import { Product, ProductReview, SellerNavTab, SellerOrder, SellerStore } from '../../types/marketplace';
 
-export type SellerTab =
-  | 'overview'
-  | 'analytics'
-  | 'reports'
-  | 'health'
-  | 'add-product'
-  | 'products'
-  | 'inventory'
-  | 'orders'
-  | 'shipping'
-  | 'returns'
-  | 'payouts'
-  | 'wallet'
-  | 'transactions'
-  | 'payout-history'
-  | 'sponsored'
-  | 'campaigns'
-  | 'coupons'
-  | 'messages'
-  | 'reviews'
-  | 'feedback'
-  | 'verification'
-  | 'settings'
-  | 'team'
-  | 'support'
-  | 'notifications';
+export type SellerTab = SellerNavTab;
 
 export type DateFilterPreset =
   | 'today'

@@ -30,9 +30,36 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+export const PWAInstallButton: React.FC<{ compact?: boolean; customLink?: string }> = ({
+  compact = false,
+  customLink = '',
+}) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+
+  const safeCustomUrl = (() => {
+    const trimmed = (customLink || '').trim();
+    if (!trimmed) return '';
+    return trimmed.startsWith('https://') || trimmed.startsWith('http://') ? trimmed : '';
+  })();
+
+  const btnCls = compact
+    ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-semibold transition-colors cursor-pointer'
+    : 'inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs';
+
+  if (safeCustomUrl) {
+    return (
+      <a
+        href={safeCustomUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={btnCls}
+      >
+        <Smartphone className="w-3.5 h-3.5" />
+        Install App
+      </a>
+    );
+  }
 
   if (isInstalled) return null;
 
@@ -49,11 +76,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
       <button
         type="button"
         onClick={() => void handleClick()}
-        className={
-          compact
-            ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-semibold transition-colors cursor-pointer'
-            : 'inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs'
-        }
+        className={btnCls}
       >
         <Smartphone className="w-3.5 h-3.5" />
         Install App

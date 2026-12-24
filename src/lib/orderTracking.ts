@@ -18,9 +18,28 @@ export const ORDER_TIMELINE_STEPS: OrderTimelineStep[] = [
   { key: 'confirmed', label: 'Confirmed' },
   { key: 'packed', label: 'Packed' },
   { key: 'shipped', label: 'Shipped' },
+  { key: 'delivered', label: 'Delivered' },
+];
+
+export const ORDER_TIMELINE_STEPS_WITH_OFD: OrderTimelineStep[] = [
+  { key: 'placed', label: 'Placed' },
+  { key: 'confirmed', label: 'Confirmed' },
+  { key: 'packed', label: 'Packed' },
+  { key: 'shipped', label: 'Shipped' },
   { key: 'out_for_delivery', label: 'Out for Delivery' },
   { key: 'delivered', label: 'Delivered' },
 ];
+
+/**
+ * Returns the live timeline steps. Out for Delivery is included ONLY when
+ * tracking/order status explicitly reports `out_for_delivery`.
+ */
+export function getOrderTimelineSteps(status?: string): OrderTimelineStep[] {
+  if (status === 'out_for_delivery') {
+    return ORDER_TIMELINE_STEPS_WITH_OFD;
+  }
+  return ORDER_TIMELINE_STEPS;
+}
 
 const STAGE_RANK: Record<string, number> = {
   pending: 0,
@@ -110,11 +129,10 @@ export function getOrderStatusLabel(status: string): string {
   }
 }
 
-export function getOrderStageIndex(status: string): number {
-  if (status in STAGE_RANK) {
-    return STAGE_RANK[status];
-  }
-  return -1;
+export function getOrderStageIndex(status: string, steps?: OrderTimelineStep[]): number {
+  const normalized = status === 'pending' ? 'placed' : status;
+  const activeSteps = steps || getOrderTimelineSteps(normalized);
+  return activeSteps.findIndex((s) => s.key === normalized);
 }
 
 export function isWithinSevenDays(dateIso?: string): boolean {

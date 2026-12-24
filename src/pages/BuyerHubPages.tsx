@@ -2,27 +2,35 @@ import React, { useEffect, useState } from 'react';
 import {
   collection,
   doc,
+  increment,
   limit,
   onSnapshot,
   query,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
+  BellOff,
   Check,
   ChevronRight,
   Clock,
+  CreditCard,
   GitCompareArrows,
+  Headphones,
   Heart,
   Loader2,
   LogOut,
-  MessageCircle,
+  Mail,
+  MapPin,
   MessageSquare,
   PackageSearch,
   RotateCcw,
+  Settings,
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
@@ -35,8 +43,10 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { db, WHATSAPP_ORDER_NUMBER } from '../lib/firebase';
-import { buildWhatsAppOrderUrl, formatPrice } from '../data/catalog';
+import { db } from '../lib/firebase';
+import { formatPrice } from '../data/catalog';
+import { SupportContactForm } from '../components/SupportContactForm';
+import { buildWhatsAppSupportUrl, resolveSupportEmail } from '../lib/supportContact';
 import { getMainProductImage } from '../lib/productImages';
 import {
   getEffectiveOrderStatus,
@@ -44,6 +54,8 @@ import {
   isWithinSevenDays,
 } from '../lib/orderTracking';
 import {
+  AppNotification,
+  BuyerAccountSection,
   CartItem,
   ChatThread,
   DisputeRecord,
@@ -55,26 +67,54 @@ import { ProductCard } from '../components/ProductCard';
 import { ProductVisual } from '../components/VisualAssets';
 import { SellerChatBox } from '../components/SellerChatBox';
 import { OrderStatusTimeline } from '../components/OrderStatusTimeline';
-import { ModeSwitcherToggle } from '../components/ModeSwitcherToggle';
+import { isDemoOrderRecord } from '../data/demoCatalog';
+import { mergeDisplayOrders, mergeDisplaySellerOrders } from '../lib/demoModeHelpers';
 import {
   BuyerAddressesSection,
   BuyerProfileSettingsSection,
   BuyerWalletHeroAndLedger,
   BuyerWishlistSection,
 } from '../components/BuyerWalletSections';
-import { getOrderPaymentStatusBadge } from '../lib/manualPayments';
-
-type WalletSection = 'menu' | 'profile' | 'wallet' | 'wishlist' | 'orders' | 'messages';
+import {
+  getConfiguredManualMethods,
+  getEffectivePaymentStatus,
+  getOrderPaymentStatusBadge,
+} from '../lib/manualPayments';
+import { getFulfillmentWalletPolicy } from '../lib/fulfillment';
+import { getCheckoutPaymentOptions } from '../lib/paymentConfig';
 
 export const AccountPage: React.FC = () => {
-  const { firebaseUser, userProfile, isAdmin, isDualRole, hasSellerRole, sellerStatus, switchMode, wishlist, loginWithGoogle, logout, deleteMyAccount, navigate, currency, showToast } = useMarketplace();
+  const {
+    firebaseUser,
+    userProfile,
+    isAdmin,
+    wishlist,
+    loginWithGoogle,
+    logout,
+    deleteMyAccount,
+    navigate,
+    currency,
+    country,
+    paymentConfig,
+    notificationsEnabled,
+    toggleNotifications,
+    buyerAccountSection: activeSection,
+    setBuyerAccountSection: setActiveSection,
+    unreadNotificationsCount,
+    showToast,
+    demoMode,
+    fbaEnabled,
+    demoOrders,
+    demoSellerOrders,
+    demoSessionOrders,
+  } = useMarketplace();
   const { config } = useSiteConfig();
-  const [activeSection, setActiveSection] = useState<WalletSection>('menu');
   const [addressesCount, setAddressesCount] = useState(0);
   const [orders, setOrders] = useState<MarketplaceOrder[]>([]);
   const [sellerOrders, setSellerOrders] = useState<SellerOrder[]>([]);
   const [myReviews, setMyReviews] = useState<ProductReview[]>([]);
   const [chats, setChats] = useState<ChatThread[]>([]);
+  const [notificationsList, setNotificationsList] = useState<AppNotification[]>([]);
   const [activeChat, setActiveChat] = useState<ChatThread | null>(null);
   const [disputeOrderId, setDisputeOrderId] = useState('');
   const [disputeReason, setDisputeReason] = useState('');
@@ -90,6 +130,159 @@ export const AccountPage: React.FC = () => {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [receiveConfirmTarget, setReceiveConfirmTarget] = useState<{
+    order: MarketplaceOrder;
+    relatedSOs: SellerOrder[];
+  } | null>(null);
+  const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+
+  const handleConfirmOrderReceived = async (
+    order: MarketplaceOrder,
+    relatedSOs: SellerOrder[],
+  ) => {
+    if (!firebaseUser || isDemoOrderRecord(order)) return;
+    setConfirmingOrderId(order.id);
+    try {
+      const nowIso = new Date().toISOString();
+      const shippedSOs = relatedSOs.filter(
+        (so) =>
+          so.fulfillmentStatus === 'shipped' ||
+          so.fulfillmentStatus === 'out_for_delivery',
+      );
+      const isParentCod = String(order.paymentMethod || '').toLowerCase() === 'cod';
+      const batch = writeBatch(db);
+      const creditedSoIds = new Set<string>();
+      const paidSoIds = new Set<string>();
+
+      for (const so of shippedSOs) {
+        const isCodSo = isParentCod || String(so.paymentMethod || '').toLowerCase() === 'cod';
+        const netAmt = Math.max(0, Math.round((Number(so.sellerNetAmount) || 0) * 100) / 100);
+        const soUpdate: Record<string, unknown> = {
+          fulfillmentStatus: 'delivered',
+          updatedAt: nowIso,
+        };
+
+        if (isCodSo) {
+          soUpdate.paymentStatus = 'paid';
+          paidSoIds.add(so.id);
+          const walletPolicy = getFulfillmentWalletPolicy({
+            fulfillmentMode: so.fulfillmentMode || order.fulfillmentMode,
+            fbaEnabled,
+            paymentMethod: so.paymentMethod || order.paymentMethod,
+            sellerNetAmount: netAmt,
+          });
+          if (!so.sellerWalletCredited && netAmt > 0 && so.sellerOwnerId) {
+            soUpdate.sellerWalletCredited = true;
+            soUpdate.sellerWalletCreditedAt = nowIso;
+            creditedSoIds.add(so.id);
+            batch.update(doc(db, 'users', so.sellerOwnerId), {
+              sellerWalletBalance: increment(netAmt),
+              lastCreditedSellerOrderId: so.id,
+              updatedAt: nowIso,
+            });
+            batch.set(doc(db, 'wallet_transactions', `WTX-EARN-${so.id}`), {
+              id: `WTX-EARN-${so.id}`,
+              sellerOrderId: so.id,
+              orderId: so.orderId,
+              userId: so.sellerOwnerId,
+              walletType: 'seller',
+              type: 'seller_earning',
+              amount: netAmt,
+              method: walletPolicy.walletTransactionMethod,
+              note:
+                walletPolicy.effectiveMode === 'FBA'
+                  ? `AbbasiHub Fulfilled (FBA) settlement for delivered order #${so.orderId}`
+                  : `COD payment received for delivered order #${so.orderId}`,
+              status: 'completed',
+              createdAt: nowIso,
+            });
+          }
+        }
+
+        batch.update(doc(db, 'sellerOrders', so.id), soUpdate);
+      }
+
+      const shippedIds = new Set(shippedSOs.map((so) => so.id));
+      const allNonCancelledDelivered =
+        relatedSOs.length > 0 &&
+        relatedSOs.every(
+          (so) =>
+            so.fulfillmentStatus === 'cancelled' ||
+            so.fulfillmentStatus === 'delivered' ||
+            shippedIds.has(so.id),
+        );
+      const shouldUpdateParentOrder =
+        allNonCancelledDelivered ||
+        (relatedSOs.length === 0 &&
+          (order.orderStatus === 'shipped' || order.orderStatus === 'out_for_delivery'));
+
+      if (shouldUpdateParentOrder) {
+        const orderUpdate: Record<string, unknown> = {
+          orderStatus: 'delivered',
+          updatedAt: nowIso,
+        };
+        if (isParentCod && order.paymentStatus !== 'paid') {
+          orderUpdate.paymentStatus = 'paid';
+        }
+        if (
+          order.orderStatus !== 'shipped' &&
+          order.orderStatus !== 'out_for_delivery' &&
+          shippedSOs.length > 0
+        ) {
+          orderUpdate.confirmedSellerOrderId = shippedSOs[0].id;
+        }
+        batch.update(doc(db, 'orders', order.id), orderUpdate);
+      }
+
+      if (shippedSOs.length > 0 || shouldUpdateParentOrder) {
+        await batch.commit();
+      }
+
+      if (shippedSOs.length > 0) {
+        setSellerOrders((prev) =>
+          prev.map((so) =>
+            shippedIds.has(so.id)
+              ? {
+                  ...so,
+                  fulfillmentStatus: 'delivered',
+                  ...(paidSoIds.has(so.id) ? { paymentStatus: 'paid' as const } : {}),
+                  ...(creditedSoIds.has(so.id)
+                    ? { sellerWalletCredited: true, sellerWalletCreditedAt: nowIso }
+                    : {}),
+                  updatedAt: nowIso,
+                }
+              : so,
+          ),
+        );
+      }
+      if (shouldUpdateParentOrder) {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === order.id
+              ? {
+                  ...o,
+                  orderStatus: 'delivered',
+                  ...(isParentCod ? { paymentStatus: 'paid' as const } : {}),
+                  updatedAt: nowIso,
+                }
+              : o,
+          ),
+        );
+      }
+      setReceiveConfirmTarget(null);
+      showToast(
+        isParentCod
+          ? 'Order marked as Delivered & COD payment updated to Paid!'
+          : 'Order marked as Delivered. Thank you for confirming!',
+        'success',
+      );
+    } catch {
+      showToast('Could not confirm delivery right now. Please try again.', 'error');
+    } finally {
+      setConfirmingOrderId(null);
+    }
+  };
 
   useEffect(() => {
     if (!firebaseUser) {
@@ -97,6 +290,7 @@ export const AccountPage: React.FC = () => {
       setSellerOrders([]);
       setMyReviews([]);
       setChats([]);
+      setNotificationsList([]);
       setAddressesCount(0);
       return;
     }
@@ -145,59 +339,116 @@ export const AccountPage: React.FC = () => {
       () => setAddressesCount(0),
     );
 
+    const unsubNotifications = onSnapshot(
+      query(collection(db, 'notifications'), where('recipientId', '==', firebaseUser.uid), limit(30)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ ...(d.data() as AppNotification), id: d.id }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setNotificationsList(list);
+      },
+      () => setNotificationsList([]),
+    );
+
     return () => {
       unsubOrders();
       unsubSellerOrders();
       unsubReviews();
       unsubChats();
       unsubAddresses();
+      unsubNotifications();
     };
   }, [firebaseUser]);
 
   if (!firebaseUser) {
+    const handleGoogleSignIn = async () => {
+      setGoogleBusy(true);
+      try {
+        await loginWithGoogle();
+      } finally {
+        setGoogleBusy(false);
+      }
+    };
+
     return (
-      <div className="max-w-lg mx-auto px-4 py-14 text-center">
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-10">
+      <div className="min-h-[calc(100vh-11rem)] flex items-center justify-center px-4 py-8">
+        <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-sm p-7 sm:p-9 text-center">
           {config.header.logoImage ? (
             <img
               src={config.header.logoImage}
               alt={config.header.logoText || 'ABBASIHUB'}
-              className="w-14 h-14 rounded-2xl object-cover border border-slate-200 mx-auto mb-4 shadow-xs"
+              className="w-16 h-16 rounded-2xl object-cover border border-slate-200 mx-auto mb-5 shadow-xs"
             />
           ) : (
-            <div className="w-12 h-12 rounded-xl bg-[#0B5ED7] text-white flex items-center justify-center mx-auto mb-4 shadow-xs">
-              <Wallet className="w-6 h-6" />
+            <div className="w-14 h-14 rounded-2xl bg-[#0B5ED7] text-white flex items-center justify-center mx-auto mb-5 shadow-xs">
+              <ShoppingBag className="w-7 h-7" />
             </div>
           )}
-          <h1 className="font-display font-extrabold text-xl text-slate-900 mb-2">
-            Please Login to View Your Wallet
+
+          <h1 className="font-display font-extrabold text-2xl text-slate-900 tracking-tight mb-6">
+            Welcome Back to ABBASIHUB
           </h1>
-          <p className="text-sm text-slate-500 mb-6">
-            Login or create an account to view your Wallet balance, add money, track orders, and manage saved addresses &amp; wishlist.
-          </p>
-          <div className="grid grid-cols-2 gap-3 mb-4">
+
+          <div className="space-y-3">
             <button
               type="button"
-              onClick={() => navigate('login')}
-              className="h-10 px-4 rounded-xl bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-bold cursor-pointer transition-colors"
+              disabled={googleBusy}
+              onClick={() => navigate('login', { authRole: 'buyer' })}
+              className="w-full h-12 px-5 rounded-xl bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-bold inline-flex items-center justify-center gap-2.5 shadow-xs cursor-pointer transition-colors disabled:opacity-60"
             >
-              Login
+              <ShoppingBag className="w-4.5 h-4.5 shrink-0" />
+              <span>Login as Buyer</span>
             </button>
+
             <button
               type="button"
-              onClick={() => navigate('signup')}
-              className="h-10 px-4 rounded-xl border border-[#0B5ED7] text-[#0B5ED7] hover:bg-blue-50 text-sm font-bold cursor-pointer transition-colors"
+              disabled={googleBusy}
+              onClick={() => navigate('login', { authRole: 'seller' })}
+              className="w-full h-12 px-5 rounded-xl bg-[#0B1F3A] hover:bg-[#132E54] text-white text-sm font-bold inline-flex items-center justify-center gap-2.5 shadow-xs cursor-pointer transition-colors disabled:opacity-60"
             >
-              Sign Up
+              <Store className="w-4.5 h-4.5 shrink-0" />
+              <span>Login as Seller</span>
+            </button>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                or
+              </span>
+              <div className="flex-grow border-t border-slate-200" />
+            </div>
+
+            <button
+              type="button"
+              disabled={googleBusy}
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full h-12 px-5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-3 shadow-xs cursor-pointer transition-colors disabled:opacity-60"
+            >
+              {googleBusy ? (
+                <Loader2 className="w-5 h-5 animate-spin text-slate-500 shrink-0" />
+              ) : (
+                <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                  />
+                </svg>
+              )}
+              <span>{googleBusy ? 'Signing in with Google...' : 'Continue with Google'}</span>
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void loginWithGoogle()}
-            className="text-xs font-semibold text-slate-500 hover:text-[#0B5ED7] hover:underline cursor-pointer"
-          >
-            Or Continue with Google
-          </button>
         </div>
       </div>
     );
@@ -224,16 +475,24 @@ export const AccountPage: React.FC = () => {
 
   const submitReturn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (disputeOrderId.startsWith('ORD-DEMO-')) {
+      showToast('Demo orders are for display only and cannot create real disputes.', 'info');
+      return;
+    }
     if (!disputeOrderId || disputeReason.trim().length < 5) {
       showToast('Please select an order and describe your return reason (at least 5 characters).', 'error');
       return;
     }
     const id = `DSP-${Date.now()}`;
     const now = new Date().toISOString();
+    const matchedOrder = orders.find((o) => o.id === disputeOrderId);
+    const firstItem = matchedOrder?.items?.[0];
     const record: DisputeRecord = {
       id,
       orderId: disputeOrderId,
       buyerId: firebaseUser.uid,
+      ...(firstItem?.sellerId ? { sellerId: firstItem.sellerId } : {}),
+      ...(firstItem?.sellerOwnerId ? { sellerOwnerId: firstItem.sellerOwnerId } : {}),
       type: 'return',
       reason: disputeReason.trim().slice(0, 1000),
       status: 'open',
@@ -257,6 +516,11 @@ export const AccountPage: React.FC = () => {
   const submitOrderItemReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewTarget || !firebaseUser) return;
+    if (isDemoOrderRecord(reviewTarget.order)) {
+      showToast('Demo order reviews are for display only.', 'info');
+      setReviewTarget(null);
+      return;
+    }
     if (reviewComment.trim().length < 5) {
       showToast('Please write at least 5 characters for your review.', 'error');
       return;
@@ -316,24 +580,40 @@ export const AccountPage: React.FC = () => {
   };
 
   const avatarUrl = userProfile?.photoURL || firebaseUser.photoURL || '';
-  const showBecomeSellerItem =
-    !hasSellerRole && !isAdmin && userProfile?.role !== 'seller' && !userProfile?.isSeller;
 
-  const openSubSection = (sec: WalletSection) => {
+  const openSubSection = (sec: BuyerAccountSection) => {
     setActiveSection(sec);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const sectionLabels: Record<Exclude<WalletSection, 'menu'>, string> = {
-    profile: 'Profile Settings',
-    wallet: 'Wallet Balance & Transactions',
-    wishlist: 'Wishlist',
+  const markNotificationRead = async (notificationId: string) => {
+    try {
+      await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+    } catch {
+      showToast('Could not mark notification as read.', 'error');
+    }
+  };
+
+  const sectionLabels: Record<Exclude<BuyerAccountSection, 'menu'>, string> = {
     orders: 'My Orders',
+    wallet: 'My Wallet',
+    profile: 'My Profile',
+    addresses: 'Saved Addresses',
+    'payment-methods': 'Payment Methods',
+    notifications: 'Notifications',
+    wishlist: 'Wishlist',
     messages: 'Messages',
   };
 
+  const displayedOrdersCount = mergeDisplayOrders(
+    orders,
+    demoOrders,
+    demoSessionOrders,
+    demoMode,
+  ).length;
+
   const menuItems: Array<{
-    id: 'profile' | 'wallet' | 'wishlist' | 'orders' | 'messages' | 'become_seller';
+    id: string;
     title: string;
     subtitle: string;
     icon: React.ComponentType<{ className?: string }>;
@@ -341,74 +621,98 @@ export const AccountPage: React.FC = () => {
     onClick: () => void;
   }> = [
     {
-      id: 'profile',
-      title: 'Profile',
-      subtitle: 'Keep your contact details up to date',
-      icon: UserIcon,
-      onClick: () => openSubSection('profile'),
+      id: 'orders',
+      title: 'My Orders',
+      subtitle: 'Order history, live updates & 7-day returns',
+      icon: ShoppingBag,
+      count: displayedOrdersCount,
+      onClick: () => openSubSection('orders'),
     },
     {
       id: 'wallet',
-      title: 'Wallet',
-      subtitle: 'Balance, Add Money, Transactions',
+      title: 'My Wallet',
+      subtitle: 'Wallet balance, add money & transactions',
       icon: Wallet,
       onClick: () => openSubSection('wallet'),
     },
     {
+      id: 'profile',
+      title: 'My Profile',
+      subtitle: 'Name, email, phone & account details',
+      icon: UserIcon,
+      onClick: () => openSubSection('profile'),
+    },
+    {
+      id: 'addresses',
+      title: 'Saved Addresses',
+      subtitle: 'Shipping addresses & delivery defaults',
+      icon: MapPin,
+      count: addressesCount,
+      onClick: () => openSubSection('addresses'),
+    },
+    {
+      id: 'payment-methods',
+      title: 'Payment Methods',
+      subtitle: 'COD, Wallet, JazzCash, Easypaisa & Bank accounts',
+      icon: CreditCard,
+      onClick: () => openSubSection('payment-methods'),
+    },
+    {
+      id: 'track-order',
+      title: 'Track Orders',
+      subtitle: 'Track shipment status by Order ID',
+      icon: PackageSearch,
+      onClick: () => navigate('track-order'),
+    },
+    {
+      id: 'notifications',
+      title: 'Notifications',
+      subtitle: 'Order alerts, wallet updates & preferences',
+      icon: Bell,
+      count: unreadNotificationsCount,
+      onClick: () => openSubSection('notifications'),
+    },
+    {
       id: 'wishlist',
       title: 'Wishlist',
-      subtitle: 'Your saved items',
+      subtitle: 'Products saved for later',
       icon: Heart,
       count: wishlist.length,
       onClick: () => openSubSection('wishlist'),
     },
     {
-      id: 'orders',
-      title: 'My Orders',
-      subtitle: 'Track your orders',
-      icon: ShoppingBag,
-      count: orders.length,
-      onClick: () => openSubSection('orders'),
-    },
-    {
       id: 'messages',
       title: 'Messages',
-      subtitle: 'Chat with sellers / Support',
+      subtitle: 'Conversations with sellers',
       icon: MessageSquare,
       count: chats.length,
       onClick: () => openSubSection('messages'),
     },
-    ...(showBecomeSellerItem
-      ? [
-          {
-            id: 'become_seller' as const,
-            title: 'Become a Seller',
-            subtitle:
-              sellerStatus === 'pending'
-                ? 'Seller request pending admin approval'
-                : 'Start selling on AbbasiHub',
-            icon: Store,
-            onClick: () => navigate('seller-onboarding'),
-          },
-        ]
-      : []),
+    {
+      id: 'support',
+      title: 'Help & Support',
+      subtitle: 'FAQs, disputes & 24/7 customer support',
+      icon: Headphones,
+      onClick: () => navigate('support'),
+    },
+    {
+      id: 'settings',
+      title: 'Settings',
+      subtitle: 'Country, currency, language & appearance',
+      icon: Settings,
+      onClick: () => navigate('settings'),
+    },
   ];
+
+  const availablePaymentOptions = getCheckoutPaymentOptions(country, paymentConfig);
+  const manualAccountMethods = getConfiguredManualMethods(paymentConfig);
 
   return (
     <div className="max-w-[1100px] mx-auto px-4 sm:px-6 py-5 space-y-5">
-      {isDualRole && (
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200/80 px-4 py-3">
-          <div className="text-xs font-semibold text-slate-600">
-            You have <strong className="text-slate-900">Buyer + Seller</strong> roles. Buyer Wallet and Seller Wallet are kept strictly separate.
-          </div>
-          <ModeSwitcherToggle active="buyer" tone="light" />
-        </div>
-      )}
 
-      {/* Main Wallet Page: Header Card + Clean Vertical List Menu */}
+      {/* Main Buyer Account View: Header Card + Clean Vertical List Menu */}
       {activeSection === 'menu' ? (
         <div className="space-y-4">
-          {/* Top Header Card (NO Logout button here) */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 flex items-center gap-3.5 shadow-2xs">
             <div className="w-14 h-14 rounded-full overflow-hidden border-2 border-blue-100 bg-blue-50 flex items-center justify-center shrink-0">
               {avatarUrl ? (
@@ -427,15 +731,14 @@ export const AccountPage: React.FC = () => {
                   {userProfile?.displayName || firebaseUser.displayName || 'ABBASIHUB Buyer'}
                 </h1>
                 <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#0B5ED7] text-[10px] font-extrabold uppercase tracking-wide">
-                  BUYER WALLET
+                  BUYER ACCOUNT
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 truncate mt-0.5">{firebaseUser.email}</p>
             </div>
           </div>
 
-          {/* Vertical List Menu — Exact Order 1 to 8 */}
-          <div className="space-y-2.5" role="menu" aria-label="Buyer Wallet Menu">
+          <div className="space-y-2.5" role="menu" aria-label="Buyer Account Menu">
             {menuItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -461,7 +764,7 @@ export const AccountPage: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {typeof item.count === 'number' && item.count > 0 && (
-                      <span className="text-xs font-bold text-slate-500 tabular-nums">
+                      <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-blue-50 text-[#0B5ED7] text-xs font-bold flex items-center justify-center tabular-nums">
                         {item.count}
                       </span>
                     )}
@@ -471,7 +774,6 @@ export const AccountPage: React.FC = () => {
               );
             })}
 
-            {/* 7. Logout — Red Text + Red Outline Button Style */}
             <button
               type="button"
               role="menuitem"
@@ -495,7 +797,6 @@ export const AccountPage: React.FC = () => {
               <ChevronRight className="w-4 h-4 text-red-400 shrink-0" />
             </button>
 
-            {/* 8. Permanently Delete Account — Last Item at Very End */}
             <div className="pt-4">
               <button
                 type="button"
@@ -532,7 +833,7 @@ export const AccountPage: React.FC = () => {
             className="inline-flex items-center gap-2 min-h-[44px] px-3.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs sm:text-sm font-bold text-slate-800 cursor-pointer transition-colors shadow-2xs"
           >
             <ArrowLeft className="w-4 h-4 text-[#0B5ED7]" />
-            <span>Back to Wallet Menu</span>
+            <span>Back to Account</span>
           </button>
           <span className="text-xs sm:text-sm font-bold text-slate-700 truncate">
             {sectionLabels[activeSection]}
@@ -540,49 +841,57 @@ export const AccountPage: React.FC = () => {
         </div>
       )}
 
-      {/* SECTION 2: Wallet Balance + Add Money + Transaction History */}
+      {/* SECTION: My Wallet Balance + Add Money + Transaction History */}
       {activeSection === 'wallet' && (
         <BuyerWalletHeroAndLedger
           ordersCount={orders.length}
           addressesCount={addressesCount}
           wishlistCount={wishlist.length}
           onJumpSection={(sec) => {
-            if (sec === 'addresses') {
-              openSubSection('profile');
-              setTimeout(() => {
-                document.getElementById('profile-addresses')?.scrollIntoView({ behavior: 'smooth' });
-              }, 80);
-            } else {
-              openSubSection(sec);
-            }
+            openSubSection(sec);
           }}
         />
       )}
 
       {/* SECTION 4: My Orders with Live 6-Stage Tracking, Delivered Item Reviews & 7-Day Returns */}
-      {activeSection === 'orders' && (
+      {activeSection === 'orders' && (() => {
+        const displayedOrders = mergeDisplayOrders(orders, demoOrders, demoSessionOrders, demoMode);
+        const displayedSellerOrders = mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode);
+        return (
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
           <div className="font-display font-bold text-base text-slate-900">
-            My Orders &amp; Live Tracking ({orders.length})
+            My Orders &amp; Live Tracking ({displayedOrders.length})
           </div>
           <span className="text-xs text-slate-500">
             Live updates from sellers &amp; courier partners
           </span>
         </div>
 
-        {orders.length === 0 ? (
+        {displayedOrders.length === 0 ? (
           <div className="px-4 py-10 text-center text-sm text-slate-500">
             You have not placed any orders yet.
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {orders.map((o) => {
-              const relatedSOs = sellerOrders.filter((so) => so.orderId === o.id);
+            {displayedOrders.map((o) => {
+              const isDemoOrd = isDemoOrderRecord(o);
+              const relatedSOs = displayedSellerOrders.filter((so) => so.orderId === o.id);
               const effectiveStatus = getEffectiveOrderStatus(o, relatedSOs);
               const trackingSO = relatedSOs.find((so) => so.trackingNumber) || relatedSOs[0];
               const isDelivered = effectiveStatus === 'delivered';
+              const canConfirmReceived =
+                !isDemoOrd &&
+                (effectiveStatus === 'shipped' || effectiveStatus === 'out_for_delivery') &&
+                (relatedSOs.some(
+                  (so) =>
+                    so.fulfillmentStatus === 'shipped' ||
+                    so.fulfillmentStatus === 'out_for_delivery',
+                ) ||
+                  o.orderStatus === 'shipped' ||
+                  o.orderStatus === 'out_for_delivery');
               const canEasyReturn =
+                !isDemoOrd &&
                 isDelivered &&
                 o.easyReturn !== false &&
                 isWithinSevenDays(trackingSO?.updatedAt || o.updatedAt || o.createdAt);
@@ -593,11 +902,17 @@ export const AccountPage: React.FC = () => {
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-xs font-bold text-slate-900">{o.id}</span>
+                        {isDemoOrd && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-black uppercase">
+                            DEMO
+                          </span>
+                        )}
                         <span className="text-xs font-bold text-[#0B5ED7]">
                           {getOrderStatusLabel(effectiveStatus)}
                         </span>
                         {(() => {
-                          const pBadge = getOrderPaymentStatusBadge(o.paymentStatus);
+                          const effPayStatus = getEffectivePaymentStatus(o, relatedSOs);
+                          const pBadge = getOrderPaymentStatusBadge(effPayStatus, o.paymentMethod);
                           return (
                             <span
                               className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${pBadge.className}`}
@@ -622,6 +937,17 @@ export const AccountPage: React.FC = () => {
                       <div className="font-display font-extrabold text-base text-slate-900 tabular-nums">
                         {formatPrice(o.grandTotal, currency)}
                       </div>
+                      {canConfirmReceived && (
+                        <button
+                          type="button"
+                          disabled={confirmingOrderId === o.id}
+                          onClick={() => setReceiveConfirmTarget({ order: o, relatedSOs })}
+                          className="mt-1.5 inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60 transition-colors"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {confirmingOrderId === o.id ? 'Confirming...' : 'Order Received'}
+                        </button>
+                      )}
                       {canEasyReturn && (
                         <button
                           type="button"
@@ -685,7 +1011,7 @@ export const AccountPage: React.FC = () => {
                               </div>
                             </div>
 
-                            {isDelivered && (
+                            {isDelivered && !isDemoOrd && (
                               <div className="shrink-0">
                                 {existingRev ? (
                                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
@@ -719,6 +1045,61 @@ export const AccountPage: React.FC = () => {
           </div>
         )}
       </div>
+        );
+      })()}
+
+      {/* Confirm Order Received Modal */}
+      {receiveConfirmTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900">
+                  Confirm Order Received
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Order <span className="font-mono font-semibold text-slate-800">{receiveConfirmTarget.order.id}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiveConfirmTarget(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Have you received this parcel in good condition? Confirming will mark the order status as{' '}
+              <strong className="text-emerald-700">Delivered</strong> and unlock reviews and 7-day return requests.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setReceiveConfirmTarget(null)}
+                className="h-9 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Not Yet
+              </button>
+              <button
+                type="button"
+                disabled={confirmingOrderId === receiveConfirmTarget.order.id}
+                onClick={() =>
+                  void handleConfirmOrderReceived(
+                    receiveConfirmTarget.order,
+                    receiveConfirmTarget.relatedSOs,
+                  )
+                }
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {confirmingOrderId === receiveConfirmTarget.order.id
+                  ? 'Confirming...'
+                  : 'Yes, Order Received'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Review Modal for Delivered Items */}
@@ -901,7 +1282,7 @@ export const AccountPage: React.FC = () => {
         />
       )}
 
-      {/* SECTION 1: Profile Settings (with Addresses strictly INSIDE Profile) */}
+      {/* SECTION: My Profile Settings */}
       {activeSection === 'profile' && (
         <div className="space-y-5">
           <BuyerProfileSettingsSection />
@@ -909,37 +1290,188 @@ export const AccountPage: React.FC = () => {
           <div id="profile-addresses">
             <BuyerAddressesSection onCountChange={setAddressesCount} />
           </div>
+        </div>
+      )}
 
-          {!hasSellerRole && sellerStatus === 'pending' && (
-            <div className="bg-amber-50 rounded-2xl border border-amber-200 p-5 flex items-center gap-3">
-              <Clock className="w-5 h-5 text-amber-600 shrink-0" />
-              <div className="text-xs sm:text-sm font-semibold text-amber-900">
-                Your Seller Request is Pending - Waiting for Admin Approval
+      {/* SECTION: Saved Addresses */}
+      {activeSection === 'addresses' && (
+        <BuyerAddressesSection onCountChange={setAddressesCount} />
+      )}
+
+      {/* SECTION: Payment Methods */}
+      {activeSection === 'payment-methods' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#0B5ED7] flex items-center justify-center shrink-0">
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display font-bold text-base text-slate-900">
+                  ABBASIHUB Buyer Wallet
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Pay instantly at checkout or add balance via JazzCash, Easypaisa &amp; Bank Transfer.
+                </p>
               </div>
             </div>
-          )}
+            <button
+              type="button"
+              onClick={() => openSubSection('wallet')}
+              className="h-9 px-4 rounded-xl bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-bold cursor-pointer shrink-0 transition-colors"
+            >
+              Manage Wallet Balance
+            </button>
+          </div>
 
-          {hasSellerRole && isDualRole && (
-            <div className="bg-emerald-50 rounded-2xl border border-emerald-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 font-display font-bold text-sm text-emerald-900">
-                  <Store className="w-4 h-4 text-emerald-600 shrink-0" />
-                  Approved Seller Account
-                </div>
-                <p className="text-xs text-emerald-800 leading-relaxed max-w-2xl">
-                  Your store is approved. Switch to Seller Mode to manage products, orders, and your separate Seller Wallet.
-                </p>
+          <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="font-display font-bold text-base text-slate-900 flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-[#0B5ED7]" />
+                Checkout Payment Methods ({country})
               </div>
               <button
                 type="button"
-                onClick={() => switchMode('seller')}
-                className="h-10 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                onClick={() => navigate('settings')}
+                className="text-xs font-semibold text-[#0B5ED7] hover:underline cursor-pointer"
               >
-                <Store className="w-3.5 h-3.5" />
-                Open Seller Mode
+                Change Region
               </button>
             </div>
+            <div className="divide-y divide-slate-100">
+              {availablePaymentOptions.map((opt) => (
+                <div key={opt.id} className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm text-slate-900">{opt.label}</div>
+                    <div className="text-xs text-slate-500 mt-0.5">{opt.description}</div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold shrink-0 ${
+                      opt.badgeTone === 'active'
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : opt.badgeTone === 'coming_soon'
+                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                          : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    {opt.badgeText}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {manualAccountMethods.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 font-display font-bold text-base text-slate-900">
+                Verified Merchant Accounts
+              </div>
+              <div className="divide-y divide-slate-100">
+                {manualAccountMethods.map((method) => (
+                  <div key={method.id} className="p-4 space-y-1 text-xs">
+                    <div className="font-bold text-sm text-slate-900">
+                      {method.label}{method.bankName ? ` — ${method.bankName}` : ''}
+                    </div>
+                    {method.accountTitle && (
+                      <div className="text-slate-600">Title: {method.accountTitle}</div>
+                    )}
+                    <div className="font-mono text-slate-800">Account: {method.accountNumber}</div>
+                    {method.iban && <div className="font-mono text-slate-700">IBAN: {method.iban}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
+        </div>
+      )}
+
+      {/* SECTION: Buyer Notifications */}
+      {activeSection === 'notifications' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-full bg-blue-50 text-[#0B5ED7] flex items-center justify-center shrink-0">
+                {notificationsEnabled ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5 text-slate-400" />}
+              </div>
+              <div className="min-w-0">
+                <div className="font-display font-bold text-sm text-slate-900">
+                  Order &amp; Wallet Alerts
+                </div>
+                <div className="text-xs text-slate-500 truncate">
+                  {notificationsEnabled
+                    ? 'Order tracking and payment alerts are enabled'
+                    : 'Notifications are muted'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={notificationsEnabled}
+              onClick={toggleNotifications}
+              className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                notificationsEnabled ? 'bg-[#0B5ED7]' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  notificationsEnabled ? 'translate-x-6' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="font-display font-bold text-base text-slate-900 flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#0B5ED7]" />
+                Notifications ({notificationsList.length})
+              </div>
+              {unreadNotificationsCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-red-50 text-red-700 text-xs font-bold tabular-nums">
+                  {unreadNotificationsCount} unread
+                </span>
+              )}
+            </div>
+            {notificationsList.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No notifications yet. Order updates, refunds, and wallet alerts will appear here.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {notificationsList.map((n) => (
+                  <div
+                    key={n.id}
+                    className={`p-4 flex items-start justify-between gap-3 ${
+                      n.read ? 'bg-white' : 'bg-blue-50/40'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        {!n.read && (
+                          <span className="w-2 h-2 rounded-full bg-[#0B5ED7] shrink-0" />
+                        )}
+                        <span className="font-semibold text-sm text-slate-900">{n.title}</span>
+                      </div>
+                      <p className="text-xs text-slate-600">{n.message}</p>
+                      <div className="text-[11px] text-slate-400">
+                        {n.createdAt ? new Date(n.createdAt).toLocaleString() : ''}
+                      </div>
+                    </div>
+                    {!n.read && (
+                      <button
+                        type="button"
+                        onClick={() => void markNotificationRead(n.id)}
+                        className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 shrink-0 cursor-pointer"
+                      >
+                        Mark read
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1280,11 +1812,129 @@ export const ComparePage: React.FC = () => {
 };
 
 export const TrackOrderPage: React.FC = () => {
-  const { firebaseUser, currency } = useMarketplace();
+  const {
+    firebaseUser,
+    currency,
+    demoMode,
+    fbaEnabled,
+    demoOrders,
+    demoSellerOrders,
+    demoSessionOrders,
+    showToast,
+  } = useMarketplace();
   const [orderId, setOrderId] = useState('');
   const [orders, setOrders] = useState<MarketplaceOrder[]>([]);
   const [sellerOrders, setSellerOrders] = useState<SellerOrder[]>([]);
   const [searched, setSearched] = useState(false);
+  const [confirmingReceipt, setConfirmingReceipt] = useState(false);
+
+  const handleTrackOrderReceived = async (
+    order: MarketplaceOrder,
+    soList: SellerOrder[],
+  ) => {
+    if (!firebaseUser || order.buyerId !== firebaseUser.uid || isDemoOrderRecord(order)) return;
+    setConfirmingReceipt(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const shippedSOs = soList.filter(
+        (so) =>
+          so.fulfillmentStatus === 'shipped' ||
+          so.fulfillmentStatus === 'out_for_delivery',
+      );
+      const isParentCod = String(order.paymentMethod || '').toLowerCase() === 'cod';
+      const batch = writeBatch(db);
+
+      for (const so of shippedSOs) {
+        const isCodSo = isParentCod || String(so.paymentMethod || '').toLowerCase() === 'cod';
+        const netAmt = Math.max(0, Math.round((Number(so.sellerNetAmount) || 0) * 100) / 100);
+        const soUpdate: Record<string, unknown> = {
+          fulfillmentStatus: 'delivered',
+          updatedAt: nowIso,
+        };
+        if (isCodSo) {
+          soUpdate.paymentStatus = 'paid';
+          const walletPolicy = getFulfillmentWalletPolicy({
+            fulfillmentMode: so.fulfillmentMode || order.fulfillmentMode,
+            fbaEnabled,
+            paymentMethod: so.paymentMethod || order.paymentMethod,
+            sellerNetAmount: netAmt,
+          });
+          if (!so.sellerWalletCredited && netAmt > 0 && so.sellerOwnerId) {
+            soUpdate.sellerWalletCredited = true;
+            soUpdate.sellerWalletCreditedAt = nowIso;
+            batch.update(doc(db, 'users', so.sellerOwnerId), {
+              sellerWalletBalance: increment(netAmt),
+              lastCreditedSellerOrderId: so.id,
+              updatedAt: nowIso,
+            });
+            batch.set(doc(db, 'wallet_transactions', `WTX-EARN-${so.id}`), {
+              id: `WTX-EARN-${so.id}`,
+              sellerOrderId: so.id,
+              orderId: so.orderId,
+              userId: so.sellerOwnerId,
+              walletType: 'seller',
+              type: 'seller_earning',
+              amount: netAmt,
+              method: walletPolicy.walletTransactionMethod,
+              note:
+                walletPolicy.effectiveMode === 'FBA'
+                  ? `AbbasiHub Fulfilled (FBA) settlement for delivered order #${so.orderId}`
+                  : `COD payment received for delivered order #${so.orderId}`,
+              status: 'completed',
+              createdAt: nowIso,
+            });
+          }
+        }
+        batch.update(doc(db, 'sellerOrders', so.id), soUpdate);
+      }
+
+      const shippedIds = new Set(shippedSOs.map((so) => so.id));
+      const allNonCancelledDelivered =
+        soList.length > 0 &&
+        soList.every(
+          (so) =>
+            so.fulfillmentStatus === 'cancelled' ||
+            so.fulfillmentStatus === 'delivered' ||
+            shippedIds.has(so.id),
+        );
+      const shouldUpdateParentOrder =
+        allNonCancelledDelivered ||
+        (soList.length === 0 &&
+          (order.orderStatus === 'shipped' || order.orderStatus === 'out_for_delivery'));
+
+      if (shouldUpdateParentOrder) {
+        const orderUpdate: Record<string, unknown> = {
+          orderStatus: 'delivered',
+          updatedAt: nowIso,
+        };
+        if (isParentCod && order.paymentStatus !== 'paid') {
+          orderUpdate.paymentStatus = 'paid';
+        }
+        if (
+          order.orderStatus !== 'shipped' &&
+          order.orderStatus !== 'out_for_delivery' &&
+          shippedSOs.length > 0
+        ) {
+          orderUpdate.confirmedSellerOrderId = shippedSOs[0].id;
+        }
+        batch.update(doc(db, 'orders', order.id), orderUpdate);
+      }
+
+      if (shippedSOs.length > 0 || shouldUpdateParentOrder) {
+        await batch.commit();
+      }
+      showToast(
+        isParentCod
+          ? 'Order marked as Delivered & COD payment updated to Paid!'
+          : 'Order marked as Delivered!',
+        'success',
+      );
+    } catch {
+      showToast('Could not confirm delivery right now. Please try again.', 'error');
+    } finally {
+      setConfirmingReceipt(false);
+    }
+  };
 
   useEffect(() => {
     if (!firebaseUser) {
@@ -1315,12 +1965,15 @@ export const TrackOrderPage: React.FC = () => {
     };
   }, [firebaseUser]);
 
+  const displayedOrders = mergeDisplayOrders(orders, demoOrders, demoSessionOrders, demoMode);
+  const displayedSellerOrders = mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode);
+
   const trimmedQuery = orderId.trim().toLowerCase();
   const result = trimmedQuery
-    ? orders.find((o) => o.id.toLowerCase() === trimmedQuery) || null
+    ? displayedOrders.find((o) => o.id.toLowerCase() === trimmedQuery) || null
     : null;
 
-  const relatedSOs = result ? sellerOrders.filter((so) => so.orderId === result.id) : [];
+  const relatedSOs = result ? displayedSellerOrders.filter((so) => so.orderId === result.id) : [];
   const effectiveStatus = result ? getEffectiveOrderStatus(result, relatedSOs) : '';
   const trackingSO = relatedSOs.find((so) => so.trackingNumber) || relatedSOs[0];
 
@@ -1335,7 +1988,9 @@ export const TrackOrderPage: React.FC = () => {
         <div className="text-center">
           <PackageSearch className="w-10 h-10 text-[#0B5ED7] mx-auto mb-2" />
           <h1 className="font-display font-extrabold text-2xl text-slate-900">Track Your Order</h1>
-          <p className="text-sm text-slate-500 mt-1">Enter your ABBASIHUB Order ID (e.g. ORD-173...)</p>
+          <p className="text-sm text-slate-500 mt-1">
+            Enter your ABBASIHUB Order ID (e.g. {demoMode ? 'ORD-DEMO-1001 or ORD-173...' : 'ORD-173...'})
+          </p>
         </div>
         <form onSubmit={handleTrack} className="flex gap-2">
           <input
@@ -1349,10 +2004,10 @@ export const TrackOrderPage: React.FC = () => {
           </button>
         </form>
 
-        {firebaseUser && orders.length > 0 && (
+        {(firebaseUser || demoMode) && displayedOrders.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>Recent:</span>
-            {orders.slice(0, 4).map((o) => (
+            <span>{demoMode ? 'Recent & Demo:' : 'Recent:'}</span>
+            {displayedOrders.slice(0, 6).map((o) => (
               <button
                 key={o.id}
                 type="button"
@@ -1368,29 +2023,49 @@ export const TrackOrderPage: React.FC = () => {
           </div>
         )}
 
-        {searched && !firebaseUser && (
+        {searched && !firebaseUser && !demoMode && (
           <div className="text-xs text-amber-700 bg-amber-50 p-3 rounded-lg">
             Please sign in with Google to view your private order tracking records.
           </div>
         )}
-        {searched && firebaseUser && !result && (
+        {searched && (firebaseUser || demoMode) && !result && (
           <div className="text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
-            No order found with that ID under your account.
+            No order found with that ID.
           </div>
         )}
         {result && (
           <div className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-4 text-sm">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <div className="font-bold text-slate-900 font-mono">{result.id}</div>
+                <div className="font-bold text-slate-900 font-mono flex items-center gap-2">
+                  <span>{result.id}</span>
+                  {isDemoOrderRecord(result) && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-black uppercase">
+                      DEMO ORDER
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs text-slate-500">
                   {result.city}{result.country ? `, ${result.country}` : ''} · Total:{' '}
                   <strong className="tabular-nums text-slate-900">{formatPrice(result.grandTotal, currency)}</strong>
                 </div>
               </div>
-              <span className="text-xs font-bold text-[#0B5ED7]">
-                {getOrderStatusLabel(effectiveStatus)}
-              </span>
+              <div className="flex flex-col items-end gap-1">
+                <span className="text-xs font-bold text-[#0B5ED7]">
+                  {getOrderStatusLabel(effectiveStatus)}
+                </span>
+                {(() => {
+                  const effPayStatus = getEffectivePaymentStatus(result, relatedSOs);
+                  const pBadge = getOrderPaymentStatusBadge(effPayStatus, result.paymentMethod);
+                  return (
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${pBadge.className}`}
+                    >
+                      Payment: {pBadge.label}
+                    </span>
+                  );
+                })()}
+              </div>
             </div>
 
             <OrderStatusTimeline
@@ -1399,6 +2074,26 @@ export const TrackOrderPage: React.FC = () => {
               trackingNumber={trackingSO?.trackingNumber}
               easyReturn={result.easyReturn !== false}
             />
+
+            {firebaseUser &&
+              !isDemoOrderRecord(result) &&
+              result.buyerId === firebaseUser.uid &&
+              (effectiveStatus === 'shipped' || effectiveStatus === 'out_for_delivery') && (
+                <div className="pt-2 border-t border-slate-200 flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-xs text-slate-600">
+                    Already received this parcel?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={confirmingReceipt}
+                    onClick={() => void handleTrackOrderReceived(result, relatedSOs)}
+                    className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {confirmingReceipt ? 'Confirming...' : 'Order Received'}
+                  </button>
+                </div>
+              )}
           </div>
         )}
       </div>
@@ -1406,35 +2101,159 @@ export const TrackOrderPage: React.FC = () => {
   );
 };
 
-export const SupportPage: React.FC = () => (
-  <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-    <div className="bg-gradient-to-r from-[#0A3A82] to-[#0B5ED7] rounded-2xl p-6 text-white">
-      <h1 className="font-display font-extrabold text-2xl mb-1">Help Center &amp; Buyer Protection</h1>
-      <p className="text-sm text-blue-100">Support, shipping policies, returns, privacy, and WhatsApp order assistance.</p>
-    </div>
+export const SupportPage: React.FC = () => {
+  const { config } = useSiteConfig();
+  const supportEmail = resolveSupportEmail(config.footer.email);
+  const whatsappUrl = buildWhatsAppSupportUrl(config.footer.whatsapp || config.footer.phone);
 
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
-        <div className="flex items-center gap-2 font-display font-bold text-slate-900">
-          <MessageCircle className="w-5 h-5 text-[#16A34A]" /> WhatsApp Support
-        </div>
-        <p className="text-sm text-slate-600">For fast order confirmation or assistance anywhere in Pakistan, message us on WhatsApp.</p>
-        <a
-          href={buildWhatsAppOrderUrl('Assalam-o-Alaikum ABBASIHUB Support!')}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#16A34A] text-white text-xs font-semibold"
-        >
-          Chat on {WHATSAPP_ORDER_NUMBER}
-        </a>
+  useEffect(() => {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (!hash) return;
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById(hash);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  return (
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <div className="bg-gradient-to-r from-[#0B1F3A] to-[#0B5ED7] rounded-2xl p-6 sm:p-8 text-white">
+        <h1 className="font-display font-extrabold text-2xl sm:text-3xl mb-1.5">
+          Help Center &amp; Customer Support
+        </h1>
+        <p className="text-sm text-blue-100 max-w-2xl">
+          Contact ABBASIHUB support directly without logging in, or review buyer protection, returns, FAQs, and marketplace policies.
+        </p>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
-        <div className="flex items-center gap-2 font-display font-bold text-slate-900">
-          <ShieldCheck className="w-5 h-5 text-[#0B5ED7]" /> Buyer Protection &amp; Returns
+      {/* Quick Contact Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+          <div className="flex items-center gap-2 font-display font-bold text-slate-900">
+            <Mail className="w-5 h-5 text-[#0B5ED7]" /> Email Support
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            For order confirmation, account inquiries, or marketplace assistance anywhere in Pakistan, email our official support inbox.
+          </p>
+          <a
+            href={`mailto:${supportEmail}?subject=${encodeURIComponent('ABBASIHUB Marketplace Support')}`}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-semibold transition-colors break-all"
+          >
+            <Mail className="w-4 h-4 shrink-0" />
+            {supportEmail}
+          </a>
         </div>
-        <p className="text-sm text-slate-600">Eligible items include a 7-day return/replacement policy for damaged, defective, or wrong items received. Submit return requests directly from My Orders.</p>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+          <div className="flex items-center gap-2 font-display font-bold text-slate-900">
+            <MessageSquare className="w-5 h-5 text-emerald-600" /> WhatsApp Customer Support
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Prefer instant messaging? Chat with our customer support team on WhatsApp for quick help with delivery and orders.
+          </p>
+          {whatsappUrl ? (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+            >
+              Chat on WhatsApp
+            </a>
+          ) : (
+            <span className="inline-flex text-xs text-slate-500">WhatsApp number not configured</span>
+          )}
+        </div>
+      </div>
+
+      {/* Direct Customer Support Form (No login required) */}
+      <section id="contact-support" className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 scroll-mt-24 space-y-4">
+        <div>
+          <h2 className="font-display font-bold text-lg text-slate-900">Send Us a Message</h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Messages are sent directly to{' '}
+            <a href={`mailto:${supportEmail}`} className="text-[#0B5ED7] font-semibold hover:underline">
+              {supportEmail}
+            </a>{' '}
+            with your email set as Reply-To. No account is required.
+          </p>
+        </div>
+        <SupportContactForm variant="light" />
+      </section>
+
+      {/* Buyer Protection & Returns */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section id="buyer-protection" className="bg-white rounded-xl border border-slate-200 p-5 space-y-2 scroll-mt-24">
+          <div className="flex items-center gap-2 font-display font-bold text-slate-900">
+            <ShieldCheck className="w-5 h-5 text-[#0B5ED7]" /> Buyer Protection
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Shop confidently on ABBASIHUB. Orders are protected against damaged, defective, or incorrect items. Keep your order ID handy if you need assistance.
+          </p>
+        </section>
+
+        <section id="returns" className="bg-white rounded-xl border border-slate-200 p-5 space-y-2 scroll-mt-24">
+          <div className="flex items-center gap-2 font-display font-bold text-slate-900">
+            <RotateCcw className="w-5 h-5 text-[#0B5ED7]" /> Returns &amp; Refunds
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Eligible products qualify for a 7-day return or replacement window if received damaged, defective, or different from the listing. Request returns from My Orders or contact support above.
+          </p>
+        </section>
+      </div>
+
+      {/* FAQs */}
+      <section id="faqs" className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 scroll-mt-24 space-y-4">
+        <h2 className="font-display font-bold text-lg text-slate-900">Frequently Asked Questions</h2>
+        <div className="divide-y divide-slate-200 text-sm">
+          <div className="py-3 first:pt-0">
+            <h3 className="font-semibold text-slate-900">How do I track my order?</h3>
+            <p className="text-slate-600 mt-1">Open Track Order from the footer or menu and enter your order number to check live fulfillment status.</p>
+          </div>
+          <div className="py-3">
+            <h3 className="font-semibold text-slate-900">Do I need an account to contact customer support?</h3>
+            <p className="text-slate-600 mt-1">No. Anyone can submit the support form above, email {supportEmail}, or message us on WhatsApp.</p>
+          </div>
+          <div className="py-3 last:pb-0">
+            <h3 className="font-semibold text-slate-900">Which payment methods are supported?</h3>
+            <p className="text-slate-600 mt-1">Depending on your region, ABBASIHUB supports Cash on Delivery, JazzCash, Easypaisa, Bank Transfer, and Wallet payments.</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Policies */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section id="privacy-policy" className="bg-white rounded-xl border border-slate-200 p-5 space-y-1.5 scroll-mt-24">
+          <h3 className="font-display font-bold text-slate-900">Privacy Policy</h3>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            We collect only the details needed to process orders, communicate delivery updates, and respond to customer support inquiries. Contact emails are never sold to third parties.
+          </p>
+        </section>
+
+        <section id="terms" className="bg-white rounded-xl border border-slate-200 p-5 space-y-1.5 scroll-mt-24">
+          <h3 className="font-display font-bold text-slate-900">Terms &amp; Conditions</h3>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Buyers and verified sellers agree to provide accurate contact, delivery, and product information. Fraudulent orders or policy violations may result in account suspension.
+          </p>
+        </section>
+
+        <section id="shipping-policy" className="bg-white rounded-xl border border-slate-200 p-5 space-y-1.5 scroll-mt-24">
+          <h3 className="font-display font-bold text-slate-900">Shipping Policy</h3>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Orders are dispatched by individual sellers across Pakistan. Estimated delivery times and fees are shown at checkout based on your city and seller store.
+          </p>
+        </section>
+
+        <section id="refund-policy" className="bg-white rounded-xl border border-slate-200 p-5 space-y-1.5 scroll-mt-24">
+          <h3 className="font-display font-bold text-slate-900">Refund &amp; Return Policy</h3>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Approved refunds are returned via original payment method or Buyer Wallet after inspection. Reach us within 7 days of delivery with clear photos of any issue.
+          </p>
+        </section>
       </div>
     </div>
-  </div>
-);
+  );
+};

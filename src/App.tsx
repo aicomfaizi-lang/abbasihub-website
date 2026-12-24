@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { CheckCircle2, Clock, Info, XCircle } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MarketplaceProvider, useMarketplace } from './context/MarketplaceContext';
@@ -10,22 +10,62 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { QuickViewModal } from './components/QuickViewModal';
 import { OfflineDownloadModal, OfflineStatusBanner } from './components/OfflineCenter';
 import { HomePage } from './pages/HomePage';
-import { CategoryPage } from './pages/CategoryPage';
-import { ProductDetailPage } from './pages/ProductDetailPage';
-import { SellerStorefrontPage } from './pages/SellerStorefrontPage';
-import { CartCheckoutPage } from './pages/CartCheckoutPage';
-import { SellerOnboardingPage } from './pages/SellerOnboardingPage';
-import { SellerDashboardPage } from './pages/SellerDashboardPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
-import {
-  AccountPage,
-  ComparePage,
-  SupportPage,
-  TrackOrderPage,
-  WishlistPage,
-} from './pages/BuyerHubPages';
-import { SettingsPage } from './pages/SettingsPage';
-import { ForgotPasswordPage, LoginPage, SignUpPage } from './pages/AuthPages';
+
+const CategoryPage = lazy(() =>
+  import('./pages/CategoryPage').then((m) => ({ default: m.CategoryPage })),
+);
+const ProductDetailPage = lazy(() =>
+  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage })),
+);
+const SellerStorefrontPage = lazy(() =>
+  import('./pages/SellerStorefrontPage').then((m) => ({ default: m.SellerStorefrontPage })),
+);
+const CartCheckoutPage = lazy(() =>
+  import('./pages/CartCheckoutPage').then((m) => ({ default: m.CartCheckoutPage })),
+);
+const SellerOnboardingPage = lazy(() =>
+  import('./pages/SellerOnboardingPage').then((m) => ({ default: m.SellerOnboardingPage })),
+);
+const SellerDashboardPage = lazy(() =>
+  import('./pages/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage })),
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
+);
+const AccountPage = lazy(() =>
+  import('./pages/BuyerHubPages').then((m) => ({ default: m.AccountPage })),
+);
+const WishlistPage = lazy(() =>
+  import('./pages/BuyerHubPages').then((m) => ({ default: m.WishlistPage })),
+);
+const ComparePage = lazy(() =>
+  import('./pages/BuyerHubPages').then((m) => ({ default: m.ComparePage })),
+);
+const TrackOrderPage = lazy(() =>
+  import('./pages/BuyerHubPages').then((m) => ({ default: m.TrackOrderPage })),
+);
+const SupportPage = lazy(() =>
+  import('./pages/BuyerHubPages').then((m) => ({ default: m.SupportPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+const LoginPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.LoginPage })),
+);
+const SignUpPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.SignUpPage })),
+);
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.ForgotPasswordPage })),
+);
+
+const RouteLoadingFallback: React.FC = () => (
+  <div className="min-h-[55vh] flex flex-col items-center justify-center gap-3 px-4 py-16">
+    <div className="w-8 h-8 rounded-full border-3 border-[#0B5ED7]/20 border-t-[#0B5ED7] animate-spin" />
+    <span className="text-xs font-medium text-slate-500">Loading page...</span>
+  </div>
+);
 
 const MarketplaceShell: React.FC = () => {
   const { view, toast, darkMode, firebaseUser, isAdmin, hasSellerRole, sellerStatus } = useMarketplace();
@@ -95,14 +135,18 @@ const MarketplaceShell: React.FC = () => {
       )}
 
       <main
-        className={`flex-1 ${!isStandaloneRoleShell ? (isHomePage ? '' : 'pb-20') : ''}`}
+        className={`flex-1 ${!isStandaloneAdmin ? 'pb-20' : ''}`}
         style={
           isStandaloneRoleShell
             ? undefined
             : { paddingTop: isHomePage ? `${homeHeaderHeight}px` : `${simpleHeaderHeight}px` }
         }
       >
-        {Boolean(firebaseUser) && !isAdmin && !hasSellerRole && sellerStatus === 'pending' && (
+        {Boolean(firebaseUser) &&
+          !isAdmin &&
+          !hasSellerRole &&
+          sellerStatus === 'pending' &&
+          view !== 'seller-onboarding' && (
           <div className="max-w-[1400px] mx-auto px-4 sm:px-6 pt-3">
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-amber-900">
               <Clock className="w-4 h-4 text-amber-600 shrink-0" />
@@ -110,11 +154,11 @@ const MarketplaceShell: React.FC = () => {
             </div>
           </div>
         )}
-        {renderView()}
+        <Suspense fallback={<RouteLoadingFallback />}>{renderView()}</Suspense>
       </main>
 
       {!isStandaloneRoleShell && isHomePage && <Footer />}
-      {!isStandaloneRoleShell && <MobileBottomNav />}
+      {!isStandaloneAdmin && <MobileBottomNav />}
       {!isStandaloneRoleShell && <QuickViewModal />}
       <OfflineStatusBanner />
       <OfflineDownloadModal />

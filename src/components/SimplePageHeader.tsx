@@ -18,17 +18,17 @@ function getPageTitle(view: AppView, categoryName?: string): string {
     case 'checkout':
       return 'Checkout';
     case 'seller-onboarding':
-      return 'Become a Seller';
+      return 'Seller Registration';
     case 'seller-dashboard':
       return 'Seller Account';
     case 'account':
-      return 'Wallet';
+      return 'Buyer Account';
     case 'wishlist':
       return 'Wishlist';
     case 'compare':
       return 'Compare';
     case 'track-order':
-      return 'Track Order';
+      return 'My Orders';
     case 'support':
       return 'Help & Support';
     case 'settings':
@@ -55,15 +55,17 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
     setSearchQuery,
     cartCount,
     firebaseUser,
+    isAdmin,
+    hasSellerRole,
     activeMode,
-    isDualRole,
+    demoMode,
     navigate,
     goBack,
     translateCat,
   } = useMarketplace();
   const [searchOpen, setSearchOpen] = useState(false);
   const headerRef = useRef<HTMLElement | null>(null);
-  const isSellerViewMode = Boolean(firebaseUser) && activeMode === 'seller' && isDualRole;
+  const isSellerView = Boolean(firebaseUser) && ((activeMode === 'seller' && hasSellerRole) || view === 'seller-onboarding');
 
   useEffect(() => {
     if (!onHeightChange) return;
@@ -77,7 +79,7 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
     const ro = new ResizeObserver(report);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [onHeightChange, isDualRole, searchOpen]);
+  }, [onHeightChange, isSellerView, searchOpen]);
 
   const currentCat =
     view === 'category' &&
@@ -115,7 +117,7 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
       className="fixed top-0 left-0 right-0 z-40 bg-white border-b border-slate-200 shadow-2xs"
     >
       <div className="max-w-[1400px] mx-auto h-14 px-3 sm:px-6 flex items-center justify-between gap-2">
-        {searchOpen && !isSellerViewMode ? (
+        {searchOpen && !isSellerView ? (
           <form onSubmit={handleSubmit} className="flex items-center gap-2 w-full">
             <button
               type="button"
@@ -145,7 +147,7 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={() => (isSellerViewMode ? navigate('seller-dashboard') : goBack())}
+                onClick={() => (activeMode === 'seller' && hasSellerRole ? navigate('seller-dashboard') : goBack())}
                 aria-label="Go back"
                 className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0 transition-colors"
               >
@@ -154,26 +156,28 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
               <h1 className="font-display font-bold text-base sm:text-lg text-slate-900 truncate">
                 {title}
               </h1>
-              <span
-                data-no-translate="true"
-                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0 ${
-                  isSellerViewMode
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : 'bg-blue-100 text-[#0B5ED7]'
-                }`}
-              >
-                {isSellerViewMode ? 'SELLER' : 'BUYER'}
-              </span>
+              {!firebaseUser && (
+                <span
+                  data-no-translate="true"
+                  className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0 bg-blue-100 text-[#0B5ED7]"
+                >
+                  BUYER
+                </span>
+              )}
+              {demoMode && (
+                <span
+                  data-no-translate="true"
+                  className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-black uppercase tracking-wider shrink-0"
+                >
+                  DEMO MODE
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              {isDualRole && (
-                <div className="hidden sm:flex items-center">
-                  <ModeSwitcherToggle tone="light" compact />
-                </div>
-              )}
               <OnlineStatusDot className="me-0.5 sm:me-1" />
-              {!isSellerViewMode && (
+              {firebaseUser && !isAdmin && <ModeSwitcherToggle compact />}
+              {!isSellerView && (
                 <>
                   <button
                     type="button"
@@ -202,11 +206,7 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
           </>
         )}
       </div>
-      {isDualRole && !searchOpen && (
-        <div className="sm:hidden px-3 py-1.5 bg-slate-50 border-t border-slate-200/80 flex justify-center">
-          <ModeSwitcherToggle tone="light" compact />
-        </div>
-      )}
     </header>
   );
 };
+

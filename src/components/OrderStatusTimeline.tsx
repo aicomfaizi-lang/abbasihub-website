@@ -1,9 +1,9 @@
 import React from 'react';
 import { Check, PackageCheck, RotateCcw, Truck, XCircle } from 'lucide-react';
 import {
-  ORDER_TIMELINE_STEPS,
   getOrderStageIndex,
   getOrderStatusLabel,
+  getOrderTimelineSteps,
 } from '../lib/orderTracking';
 
 interface OrderStatusTimelineProps {
@@ -21,9 +21,15 @@ export const OrderStatusTimeline: React.FC<OrderStatusTimelineProps> = ({
   easyReturn = true,
   compact = false,
 }) => {
-  const activeIndex = getOrderStageIndex(status);
+  const steps = getOrderTimelineSteps(status);
+  const activeIndex = getOrderStageIndex(status, steps);
   const isCancelled = status === 'cancelled';
   const isRefund = status === 'refund_requested' || status === 'refunded' || status === 'return_requested';
+  const gridColsClass = steps.length === 6 ? 'grid-cols-6' : 'grid-cols-5';
+  const minWidthClass =
+    steps.length === 6
+      ? compact ? 'min-w-[460px]' : 'min-w-[520px]'
+      : compact ? 'min-w-[380px]' : 'min-w-[430px]';
 
   return (
     <div className="space-y-3">
@@ -49,8 +55,8 @@ export const OrderStatusTimeline: React.FC<OrderStatusTimelineProps> = ({
 
       {!isCancelled && (
         <div className="w-full overflow-x-auto pb-1">
-          <div className={`grid grid-cols-6 gap-1 ${compact ? 'min-w-[460px]' : 'min-w-[520px]'}`}>
-            {ORDER_TIMELINE_STEPS.map((step, idx) => {
+          <div className={`grid ${gridColsClass} gap-1 ${minWidthClass}`}>
+            {steps.map((step, idx) => {
               const reached = activeIndex >= idx;
               const isCurrent = activeIndex === idx;
               return (

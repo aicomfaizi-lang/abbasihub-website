@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Check, MessageCircle, ShoppingCart, Star, X } from 'lucide-react';
+import { Check, ShoppingCart, Star, X } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
-import { buildWhatsAppOrderUrl, discountPercent, formatPrice } from '../data/catalog';
+import { discountPercent, formatPrice } from '../data/catalog';
 import { ProductVisual } from './VisualAssets';
 import { VerifiedBadge } from './VerifiedBadge';
 import { getMainProductImage } from '../lib/productImages';
+import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
 
 export const QuickViewModal: React.FC = () => {
-  const { quickViewProduct, sellers, setQuickViewProduct, currency, addToCart, navigate, t } = useMarketplace();
+  const { quickViewProduct, sellers, setQuickViewProduct, currency, addToCart, navigate, t, fbaEnabled } = useMarketplace();
   const [selectedVariant, setSelectedVariant] = useState<string>('');
 
   useEffect(() => {
@@ -18,6 +19,7 @@ export const QuickViewModal: React.FC = () => {
 
   const activeVariant = selectedVariant || quickViewProduct.variants?.[0] || '';
   const disc = discountPercent(quickViewProduct.price, quickViewProduct.previousPrice);
+  const fulfillmentBadge = getFulfillmentBadgeMeta(quickViewProduct.fulfillmentMode, fbaEnabled);
 
   return (
     <div
@@ -53,6 +55,9 @@ export const QuickViewModal: React.FC = () => {
             {sellers.find((s) => s.sellerId === quickViewProduct.sellerId)?.status === 'approved' && (
               <VerifiedBadge size="sm" />
             )}
+            <span className={`ml-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${fulfillmentBadge.className}`}>
+              {fulfillmentBadge.label}
+            </span>
           </div>
           <h3 className="font-display font-bold text-lg text-slate-900 leading-snug mb-2">
             {quickViewProduct.title}
@@ -118,29 +123,16 @@ export const QuickViewModal: React.FC = () => {
               <ShoppingCart className="w-4 h-4" />
               {t.addToCart}
             </button>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                onClick={() => {
-                  const id = quickViewProduct.id;
-                  setQuickViewProduct(null);
-                  navigate('product', { productId: id });
-                }}
-                className="h-9 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-              >
-                Full Details
-              </button>
-              <a
-                href={buildWhatsAppOrderUrl(
-                  `Assalam-o-Alaikum ABBASIHUB! I want to order: ${quickViewProduct.title} (${activeVariant || 'Standard'}) - ${formatPrice(quickViewProduct.price, 'PKR')}`,
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 rounded-lg bg-[#16A34A] text-white text-xs font-semibold flex items-center justify-center gap-1 hover:bg-[#15803D]"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                WhatsApp
-              </a>
-            </div>
+            <button
+              onClick={() => {
+                const id = quickViewProduct.id;
+                setQuickViewProduct(null);
+                navigate('product', { productId: id });
+              }}
+              className="w-full h-9 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              Full Details
+            </button>
           </div>
         </div>
       </div>

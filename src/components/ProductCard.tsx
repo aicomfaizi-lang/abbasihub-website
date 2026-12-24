@@ -7,13 +7,14 @@ import { ProductVisual } from './VisualAssets';
 import { VerifiedBadge } from './VerifiedBadge';
 import { isProductSponsoredActive } from '../lib/sponsored';
 import { getMainProductImage } from '../lib/productImages';
+import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
 
 interface ProductCardProps {
   product: Product;
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
-  const { currency, sellers, navigate, addToCart, wishlist, toggleWishlist, setQuickViewProduct, t } =
+  const { currency, sellers, navigate, addToCart, wishlist, toggleWishlist, setQuickViewProduct, t, fbaEnabled } =
     useMarketplace();
 
   const isSaved = wishlist.includes(product.id);
@@ -21,6 +22,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const sellerObj = sellers.find((s) => s.sellerId === product.sellerId);
   const isVerifiedSeller = sellerObj?.status === 'approved' && !sellerObj?.isBlocked;
   const isSponsored = isProductSponsoredActive(product);
+  const fulfillmentBadge = getFulfillmentBadgeMeta(product.fulfillmentMode, fbaEnabled);
 
   return (
     <div className="group bg-white rounded-xl border border-slate-200/80 hover:border-[#0B5ED7]/40 hover:shadow-md transition-all duration-200 flex flex-col overflow-hidden">
@@ -119,6 +121,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
               <span className="text-[10px] text-slate-400">{t.sampleLabel}</span>
             </>
           )}
+        </div>
+
+        <div className="mb-2.5">
+          <span
+            className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-bold ${fulfillmentBadge.className}`}
+          >
+            {fulfillmentBadge.label}
+          </span>
         </div>
 
         <button

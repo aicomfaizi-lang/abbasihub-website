@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -35,6 +36,7 @@ import {
   Menu,
   MessageSquareWarning,
   Package,
+  Palette,
   Percent,
   Receipt,
   RefreshCw,
@@ -58,7 +60,7 @@ import {
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { LANGUAGES, LanguageCode } from '../data/localization';
-import { auth, db, isSuperAdminEmail, WHATSAPP_ORDER_NUMBER } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { uploadSiteLogo } from '../lib/logoUpload';
 import {
   callAdminModerateProduct,
@@ -76,10 +78,21 @@ import {
 } from '../lib/marketplaceReset';
 import {
   ADMIN_ROLE_LABELS,
+  ALL_ADMIN_MENUS,
   createAppNotification,
   hasMenuAccess,
   logAdminActivity,
 } from '../lib/adminPermissions';
+import {
+  isDemoProductRecord,
+  isDemoSellerRecord,
+} from '../data/demoCatalog';
+import {
+  mergeCatalogProducts,
+  mergeCatalogSellers,
+  mergeDisplayOrders,
+  mergeDisplaySellerOrders,
+} from '../lib/demoModeHelpers';
 import {
   ActivityLog,
   AdminAccount,
@@ -141,9 +154,12 @@ import {
   NotificationsPanel,
   SupportTicketsPanel,
 } from './admin/PlatformModules';
+import { BannerSettingsPanel } from './admin/BannerSettingsPanel';
 
 type AdminTab = AdminMenuId;
 type ReqFilter = 'all' | 'pending' | 'approved' | 'rejected';
+
+const ALLOWED_ADMIN_EMAIL = 'faiziabbas51214@gmail.com';
 
 const BADGE_MENU_IDS = [
   'seller-requests',
@@ -254,7 +270,6 @@ export const AdminDashboardPage: React.FC = () => {
     savePaymentSettings,
     savePaymentSection,
     loadAdminPaymentSecrets,
-    loginWithGoogle,
     logout,
     navigate,
     refreshCatalog,
@@ -262,6 +277,14 @@ export const AdminDashboardPage: React.FC = () => {
     language,
     setLanguage,
     ap,
+    demoMode,
+    setDemoMode,
+    fbaEnabled,
+    setFbaEnabled,
+    demoSellers,
+    demoProducts,
+    demoOrders,
+    demoSellerOrders,
   } = useMarketplace();
   const { config, updateConfig } = useSiteConfig();
 
@@ -275,6 +298,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [adminPermissions, setAdminPermissions] = useState<AdminMenuId[]>([]);
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [togglingDemoMode, setTogglingDemoMode] = useState(false);
+  const [togglingFba, setTogglingFba] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [bellOpen, setBellOpen] = useState(false);
@@ -321,7 +346,6 @@ export const AdminDashboardPage: React.FC = () => {
   const [commissionRate, setCommissionRate] = useState<number>(10);
   const [defaultDeliveryCharge, setDefaultDeliveryCharge] = useState<number>(250);
   const [freeShippingThreshold, setFreeShippingThreshold] = useState<number>(10000);
-  const [whatsappOrderNumber, setWhatsappOrderNumber] = useState<string>(WHATSAPP_ORDER_NUMBER);
   const [generalSettings, setGeneralSettings] = useState<GeneralSettingsConfig>({
     siteName: config.header.logoText || 'ABBASIHUB',
     tagline: 'Multi-Vendor Marketplace',
@@ -330,8 +354,8 @@ export const AdminDashboardPage: React.FC = () => {
     defaultCurrency: 'PKR',
     timeZone: 'Asia/Karachi',
     defaultLanguage: 'en',
-    contactEmail: 'support@abbasihub.com',
-    contactPhone: WHATSAPP_ORDER_NUMBER,
+    contactEmail: 'abbaskaghulam04@gmail.com',
+    contactPhone: '',
     contactAddress: 'Islamabad, Pakistan',
     taxRatePercent: 0,
     defaultCommissionRate: 10,
@@ -344,8 +368,7 @@ export const AdminDashboardPage: React.FC = () => {
     updatedAt: '',
   });
 
-  // Trusted RBAC check: Firebase Auth custom claims -> active /admins/{uid} -> verified ADMIN_EMAILS.
-  // NEVER trusts mutable users/{uid}.role as proof of administrator authorization.
+  // Strict Admin RBAC check: ONLY faiziabbas51214@gmail.com is permitted to open the Admin Panel.
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -358,65 +381,41 @@ export const AdminDashboardPage: React.FC = () => {
         }
         return;
       }
-      setRoleChecked(false);
-      try {
-        const tokenResult = await firebaseUser.getIdTokenResult().catch(() => null);
-        const claims = tokenResult?.claims || {};
-        if (claims.super_admin === true) {
-          if (active) {
-            setAdminRole('super_admin');
-            setAdminPermissions([]);
-            setIsSuperAdmin(true);
-            setRoleChecked(true);
-          }
-          return;
-        }
-        if (claims.admin === true) {
-          const claimRole =
-            typeof claims.adminRole === 'string'
-              ? (claims.adminRole as AdminRoleKey)
-              : 'operations_admin';
-          if (active) {
-            setAdminRole(claimRole);
-            setAdminPermissions([]);
-            setIsSuperAdmin(true);
-            setRoleChecked(true);
-          }
-          return;
-        }
-
-        const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid)).catch(() => null);
-        if (adminSnap && adminSnap.exists()) {
-          const data = adminSnap.data() as AdminAccount;
-          if (data.active !== false) {
-            if (active) {
-              setAdminRole(data.role || 'operations_admin');
-              setAdminPermissions(Array.isArray(data.permissions) ? data.permissions : []);
-              setIsSuperAdmin(true);
-              setRoleChecked(true);
-            }
-            return;
-          }
-        }
-
-        const knownSuperAdmin = isSuperAdminEmail(firebaseUser.email);
-        if (active) {
-          if (knownSuperAdmin) {
-            setAdminRole('super_admin');
-            setAdminPermissions([]);
-            setIsSuperAdmin(true);
-          } else {
-            setAdminRole(null);
-            setAdminPermissions([]);
-            setIsSuperAdmin(false);
-          }
-          setRoleChecked(true);
-        }
-      } catch {
+      const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
+      if (normalizedEmail !== ALLOWED_ADMIN_EMAIL) {
         if (active) {
           setAdminRole(null);
           setAdminPermissions([]);
           setIsSuperAdmin(false);
+          setRoleChecked(true);
+        }
+        return;
+      }
+      setRoleChecked(false);
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid)).catch(() => null);
+        const adminData =
+          adminSnap && adminSnap.exists() ? (adminSnap.data() as AdminAccount) : null;
+        if (adminData && adminData.active === false) {
+          if (active) {
+            setAdminRole(null);
+            setAdminPermissions([]);
+            setIsSuperAdmin(false);
+            setRoleChecked(true);
+          }
+          return;
+        }
+        if (active) {
+          setAdminRole('super_admin');
+          setAdminPermissions([]);
+          setIsSuperAdmin(true);
+          setRoleChecked(true);
+        }
+      } catch {
+        if (active) {
+          setAdminRole('super_admin');
+          setAdminPermissions([]);
+          setIsSuperAdmin(true);
           setRoleChecked(true);
         }
       }
@@ -425,6 +424,15 @@ export const AdminDashboardPage: React.FC = () => {
       active = false;
     };
   }, [firebaseUser]);
+
+  useEffect(() => {
+    if (!roleChecked || !isSuperAdmin || !adminRole) return;
+    if (!hasMenuAccess(adminRole, adminPermissions, tab)) {
+      const fallbackTab =
+        ALL_ADMIN_MENUS.find((m) => hasMenuAccess(adminRole, adminPermissions, m)) || 'dashboard';
+      setTab(fallbackTab);
+    }
+  }, [adminPermissions, adminRole, isSuperAdmin, roleChecked, tab]);
 
   const recordLog = useCallback(
     async (action: string, module: string, targetType: string, targetId: string, details: string) => {
@@ -644,9 +652,6 @@ export const AdminDashboardPage: React.FC = () => {
         if (typeof data.defaultCommissionRate === 'number') setCommissionRate(data.defaultCommissionRate);
         if (typeof data.defaultDeliveryCharge === 'number') setDefaultDeliveryCharge(data.defaultDeliveryCharge);
         if (typeof data.freeShippingThreshold === 'number') setFreeShippingThreshold(data.freeShippingThreshold);
-        if (typeof data.whatsappOrderNumber === 'string' && data.whatsappOrderNumber) {
-          setWhatsappOrderNumber(data.whatsappOrderNumber);
-        }
       }
       if (generalSnap && generalSnap.exists()) {
         setGeneralSettings((prev) => ({ ...prev, ...(generalSnap.data() as Partial<GeneralSettingsConfig>) }));
@@ -698,7 +703,7 @@ export const AdminDashboardPage: React.FC = () => {
         return null;
       }
     };
-    const [reqSnap, sellersSnap, productsSnap, ordersSnap, disputesSnap, walletTxSnap, payoutsSnap] =
+    const [reqSnap, sellersSnap, productsSnap, ordersSnap, disputesSnap, walletTxSnap, payoutsSnap, notifSnap] =
       await Promise.all([
         safeRead('seller_requests', getDocs(query(collection(db, 'seller_requests'), limit(150)))),
         safeRead('sellers', getDocs(query(collection(db, 'sellers'), limit(200)))),
@@ -707,6 +712,7 @@ export const AdminDashboardPage: React.FC = () => {
         safeRead('disputes', getDocs(query(collection(db, 'disputes'), limit(200)))),
         safeRead('walletTransactions', getDocs(query(collection(db, 'walletTransactions'), limit(250)))),
         safeRead('payoutRequests', getDocs(query(collection(db, 'payoutRequests'), limit(200)))),
+        safeRead('notifications', getDocs(query(collection(db, 'notifications'), limit(200)))),
       ]);
     if (reqSnap) {
       setRequests(
@@ -750,6 +756,13 @@ export const AdminDashboardPage: React.FC = () => {
       setPayouts(
         payoutsSnap.docs
           .map((d) => ({ ...(d.data() as PayoutRequest), id: d.id }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+      );
+    }
+    if (notifSnap) {
+      setNotifications(
+        notifSnap.docs
+          .map((d) => ({ ...(d.data() as AppNotification), id: d.id }))
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
       );
     }
@@ -876,6 +889,17 @@ export const AdminDashboardPage: React.FC = () => {
         },
         addDenied('wallet_transactions'),
       ),
+      onSnapshot(
+        query(collection(db, 'notifications'), limit(200)),
+        (snap) => {
+          setNotifications(
+            snap.docs
+              .map((d) => ({ ...(d.data() as AppNotification), id: d.id }))
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+          );
+        },
+        addDenied('notifications'),
+      ),
     ];
 
     const intervalId = window.setInterval(() => {
@@ -890,11 +914,31 @@ export const AdminDashboardPage: React.FC = () => {
     };
   }, [isSuperAdmin, loadAllAdminData, refreshLiveBadgeCounts]);
 
+  const unreadNewSellerNotifs = useMemo(
+    () =>
+      notifications.filter(
+        (n) => n.audience === 'admin' && n.type === 'seller_registration' && !n.read,
+      ),
+    [notifications],
+  );
+
   // Compute pending item IDs per menu for all 8 required badge menus
   const pendingIdsByMenu = useMemo<Record<BadgeMenuId, string[]>>(() => {
-    const sellerRequestIds = requests
+    const baseSellerRequestIds = requests
       .filter((r) => r.status === 'pending')
       .map((r) => r.id);
+    const extraSellerNotifIds = unreadNewSellerNotifs
+      .filter(
+        (n) =>
+          !requests.some(
+            (r) =>
+              r.status === 'pending' &&
+              ((n.recipientId && r.uid === n.recipientId) ||
+                (n.message && r.email && n.message.toLowerCase().includes(r.email.toLowerCase()))),
+          ),
+      )
+      .map((n) => `notif-${n.id}`);
+    const sellerRequestIds = [...baseSellerRequestIds, ...extraSellerNotifIds];
 
     const sellerIds = sellers
       .filter((s) => s.status === 'pending' || s.status === 'suspended')
@@ -965,7 +1009,7 @@ export const AdminDashboardPage: React.FC = () => {
       payments: paymentIds,
       'commission-payout': payoutIds,
     };
-  }, [adminProducts, disputes, orders, payouts, requests, sellers, walletTopups, walletTransactions, walletWithdrawals]);
+  }, [adminProducts, disputes, orders, payouts, requests, sellers, unreadNewSellerNotifs, walletTopups, walletTransactions, walletWithdrawals]);
 
   const unseenCountsByMenu = useMemo<Record<BadgeMenuId, number>>(() => {
     const out = {} as Record<BadgeMenuId, number>;
@@ -1007,6 +1051,7 @@ export const AdminDashboardPage: React.FC = () => {
     const items: Array<{
       id: string;
       menuId: BadgeMenuId;
+      notifId?: string;
       title: string;
       subtitle: string;
       timestamp: number;
@@ -1017,11 +1062,30 @@ export const AdminDashboardPage: React.FC = () => {
       seenMap.set(id, new Set(seenIdsByMenu[id] || []));
     }
 
+    for (const n of unreadNewSellerNotifs) {
+      const coveredByRequest = requests.some(
+        (r) =>
+          r.status === 'pending' &&
+          ((n.recipientId && r.uid === n.recipientId) ||
+            (n.message && r.email && n.message.toLowerCase().includes(r.email.toLowerCase()))),
+      );
+      if (coveredByRequest) continue;
+      items.push({
+        id: `sr-notif-${n.id}`,
+        menuId: 'seller-requests',
+        notifId: n.id,
+        title: n.title || 'New Seller Request',
+        subtitle: n.message || 'New seller account registered',
+        timestamp: toTimestampMs(n.createdAt),
+        unseen: !seenMap.get('seller-requests')?.has(`notif-${n.id}`),
+      });
+    }
+
     for (const r of requests.filter((x) => x.status === 'pending')) {
       items.push({
         id: `sr-${r.id}`,
         menuId: 'seller-requests',
-        title: `Seller Request: ${r.store?.storeName || r.verification?.fullName || 'New Store'}`,
+        title: `New Seller Request: ${r.store?.storeName || r.verification?.fullName || 'New Store'}`,
         subtitle: `${r.email || 'No email'} · ${r.store?.city || 'Pakistan'}`,
         timestamp: toTimestampMs(r.createdAt),
         unseen: !seenMap.get('seller-requests')?.has(r.id),
@@ -1125,17 +1189,30 @@ export const AdminDashboardPage: React.FC = () => {
         return b.timestamp - a.timestamp;
       })
       .slice(0, 12);
-  }, [adminProducts, disputes, orders, payouts, pendingIdsByMenu, requests, seenIdsByMenu, sellers, walletTopups, walletTransactions, walletWithdrawals]);
+  }, [adminProducts, disputes, orders, payouts, pendingIdsByMenu, requests, seenIdsByMenu, sellers, unreadNewSellerNotifs, walletTopups, walletTransactions, walletWithdrawals]);
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
+    const trimmedEmail = loginEmail.trim();
+    if (trimmedEmail.toLowerCase() !== ALLOWED_ADMIN_EMAIL) {
+      if (auth.currentUser) {
+        await signOut(auth).catch(() => {});
+      }
+      setLoginError('Access Denied');
+      return;
+    }
     setLoginLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, loginEmail.trim(), loginPass);
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, loginPass);
+      if ((cred.user.email || '').trim().toLowerCase() !== ALLOWED_ADMIN_EMAIL) {
+        await signOut(auth).catch(() => {});
+        setLoginError('Access Denied');
+        return;
+      }
       setLoginPass('');
     } catch {
-      setLoginError('Invalid email or password.');
+      setLoginError('Access Denied');
     } finally {
       setLoginLoading(false);
     }
@@ -1172,8 +1249,8 @@ export const AdminDashboardPage: React.FC = () => {
           const existingSellerHeld =
             uSnap && uSnap.exists() ? Number((uSnap.data() as { sellerHeldBalance?: number }).sellerHeldBalance) : NaN;
           await updateDoc(uRef, {
-            role: 'approved_seller',
-            roles: ['buyer', 'seller'],
+            role: 'seller',
+            roles: deleteField(),
             isSeller: true,
             sellerStatus: 'approved',
             pendingSeller: false,
@@ -1201,7 +1278,6 @@ export const AdminDashboardPage: React.FC = () => {
               isBlocked: false,
               logo: req.store?.logo || req.store?.logoUrl || '',
               banner: req.store?.banner || req.store?.bannerUrl || '',
-              whatsappNumber: req.store?.whatsappNumber || '',
               commissionRate,
               updatedAt: now,
             },
@@ -1210,7 +1286,7 @@ export const AdminDashboardPage: React.FC = () => {
         } else {
           await updateDoc(doc(db, 'users', req.uid), {
             role: 'buyer',
-            roles: ['buyer'],
+            roles: deleteField(),
             isSeller: false,
             sellerStatus: 'none',
             pendingSeller: false,
@@ -1253,7 +1329,7 @@ export const AdminDashboardPage: React.FC = () => {
       void loadAllAdminData();
       showToast(
         status === 'approved'
-          ? `Approved ${req.store.storeName}! User now has BOTH Buyer + Seller roles.`
+          ? `Approved ${req.store.storeName}!`
           : `Rejected ${req.store.storeName}.`,
         'success',
       );
@@ -1308,6 +1384,10 @@ export const AdminDashboardPage: React.FC = () => {
     seller: SellerStore,
     action: 'approved' | 'rejected' | 'suspended' | 'blocked',
   ) => {
+    if (isDemoSellerRecord(seller)) {
+      showToast('Demo sellers belong to demoSellers and are hidden when Demo Mode is OFF.', 'info');
+      return;
+    }
     const now = new Date().toISOString();
     const nextStatus: SellerStore['status'] =
       action === 'blocked' ? 'suspended' : action;
@@ -1322,8 +1402,8 @@ export const AdminDashboardPage: React.FC = () => {
       const isApprovedSellerAction = action === 'approved';
       if (seller.ownerId) {
         await updateDoc(doc(db, 'users', seller.ownerId), {
-          role: isApprovedSellerAction ? 'approved_seller' : 'buyer',
-          roles: isApprovedSellerAction ? ['buyer', 'seller'] : ['buyer'],
+          role: isApprovedSellerAction ? 'seller' : 'buyer',
+          roles: deleteField(),
           isSeller: isApprovedSellerAction,
           sellerStatus: isApprovedSellerAction ? 'approved' : 'none',
           pendingSeller: false,
@@ -1362,6 +1442,10 @@ export const AdminDashboardPage: React.FC = () => {
     seller: SellerStore,
     options?: { firestoreOnly?: boolean },
   ): Promise<{ ok: boolean; authIamRequired?: boolean; message?: string }> => {
+    if (isDemoSellerRecord(seller)) {
+      showToast('Demo sellers are display-only and cannot be permanently deleted.', 'info');
+      return { ok: false, message: 'Demo sellers are display-only.' };
+    }
     const targetUid = String(seller.ownerId || '').trim();
     if (!targetUid) {
       showToast('Seller owner UID is missing.', 'error');
@@ -1441,6 +1525,10 @@ export const AdminDashboardPage: React.FC = () => {
     product: Product,
     action: 'approved' | 'rejected' | 'suspended',
   ) => {
+    if (isDemoProductRecord(product)) {
+      showToast('Demo products belong to demoProducts and are hidden when Demo Mode is OFF.', 'info');
+      return;
+    }
     const now = new Date().toISOString();
     const nextStatus: Product['status'] =
       action === 'approved' ? 'active' : action === 'rejected' ? 'archived' : 'draft';
@@ -1485,7 +1573,6 @@ export const AdminDashboardPage: React.FC = () => {
           defaultCommissionRate: Number(commissionRate) || 10,
           defaultDeliveryCharge: Number(defaultDeliveryCharge) || 0,
           freeShippingThreshold: Number(freeShippingThreshold) || 10000,
-          whatsappOrderNumber: whatsappOrderNumber.trim() || WHATSAPP_ORDER_NUMBER,
           updatedAt: now,
         },
         { merge: true },
@@ -1512,14 +1599,12 @@ export const AdminDashboardPage: React.FC = () => {
         doc(db, 'config', 'marketplace'),
         {
           defaultCommissionRate: Number(next.defaultCommissionRate) || 10,
-          whatsappOrderNumber: next.contactPhone?.trim() || WHATSAPP_ORDER_NUMBER,
           updatedAt: now,
         },
         { merge: true },
       );
       setGeneralSettings(payload);
       setCommissionRate(Number(next.defaultCommissionRate) || 10);
-      if (next.contactPhone) setWhatsappOrderNumber(next.contactPhone);
       if (next.siteName) {
         updateConfig((p) => ({ ...p, header: { ...p.header, logoText: next.siteName } }));
       }
@@ -1566,6 +1651,63 @@ export const AdminDashboardPage: React.FC = () => {
       );
     }
   }, [firebaseUser?.email, loadAllAdminData, recordLog, refreshCatalog, showToast]);
+
+  const displayedSellers = useMemo(
+    () => mergeCatalogSellers(sellers, demoSellers, demoMode),
+    [demoMode, demoSellers, sellers],
+  );
+  const displayedProducts = useMemo(
+    () => mergeCatalogProducts(adminProducts, demoProducts, demoMode),
+    [adminProducts, demoMode, demoProducts],
+  );
+  const displayedOrders = useMemo(
+    () => mergeDisplayOrders(orders, demoOrders, [], demoMode),
+    [demoMode, demoOrders, orders],
+  );
+  const displayedSellerOrders = useMemo(
+    () => mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode),
+    [demoMode, demoSellerOrders, sellerOrders],
+  );
+
+  const handleToggleDemoMode = useCallback(
+    async (next: boolean) => {
+      setTogglingDemoMode(true);
+      try {
+        await setDemoMode(next);
+        void recordLog(
+          next ? 'demo_mode_enabled' : 'demo_mode_disabled',
+          'website',
+          'settings',
+          'websiteSettings',
+          next ? 'Demo Mode ON - Showing Demo Data' : 'Demo Mode OFF - Showing Real Data Only',
+        );
+      } finally {
+        setTogglingDemoMode(false);
+      }
+    },
+    [recordLog, setDemoMode],
+  );
+
+  const handleToggleFba = useCallback(
+    async (next: boolean) => {
+      setTogglingFba(true);
+      try {
+        await setFbaEnabled(next);
+        void recordLog(
+          next ? 'fba_enabled' : 'fba_disabled',
+          'general-settings',
+          'settings',
+          'websiteSettings',
+          next
+            ? 'AbbasiHub Fulfilled (FBA) ENABLED'
+            : 'AbbasiHub Fulfilled (FBA) LOCKED (FBM only)',
+        );
+      } finally {
+        setTogglingFba(false);
+      }
+    },
+    [recordLog, setFbaEnabled],
+  );
 
   const handleUpdatePayoutStatus = async (
     po: PayoutRequest,
@@ -1780,9 +1922,9 @@ export const AdminDashboardPage: React.FC = () => {
                 <Lock className="w-5 h-5" />
               </div>
             )}
-            <h1 className="font-display font-extrabold text-xl text-slate-900">System Logs Access</h1>
+            <h1 className="font-display font-extrabold text-xl text-slate-900">Admin Login</h1>
             <p className="text-xs text-slate-500">
-              Sign in with your authorized Firebase account.
+              Sign in with faiziabbas51214@gmail.com and password to access the Admin Panel.
             </p>
           </div>
           <form onSubmit={handleAdminLogin} className="space-y-3.5">
@@ -1821,23 +1963,14 @@ export const AdminDashboardPage: React.FC = () => {
               {loginLoading ? 'Signing In...' : 'Login'}
             </button>
           </form>
-          <div className="text-center pt-1 space-y-2.5">
+          <div className="text-center pt-1">
             <button
               type="button"
-              onClick={() => void loginWithGoogle()}
-              className="text-xs font-medium text-slate-500 hover:text-[#0B5ED7] hover:underline cursor-pointer bg-transparent border-0"
+              onClick={() => navigate('home')}
+              className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
             >
-              Or Sign in with Google (Optional)
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Website
             </button>
-            <div>
-              <button
-                type="button"
-                onClick={() => navigate('home')}
-                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" /> Back to Website
-              </button>
-            </div>
           </div>
         </div>
       </div>
@@ -1859,7 +1992,7 @@ export const AdminDashboardPage: React.FC = () => {
           <ShieldCheck className="w-10 h-10 text-red-600 mx-auto" />
           <h1 className="font-display font-extrabold text-xl text-slate-900">Access Denied</h1>
           <p className="text-sm text-slate-600">
-            Account <strong>{firebaseUser.email}</strong> does not have <code>super_admin</code> permission.
+            Access Denied. Account <strong>{firebaseUser.email}</strong> is not authorized for the Admin Panel.
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
             <button
@@ -1928,7 +2061,8 @@ export const AdminDashboardPage: React.FC = () => {
     { id: 'shipping', label: 'Shipping Management', icon: Truck },
     { id: 'coupons', label: 'Coupons & Promotions', icon: Tag },
     { id: 'analytics', label: 'Analytics & Reports', icon: BarChart3 },
-    { id: 'website', label: 'Website Management', icon: LayoutTemplate },
+    { id: 'website', label: 'Website Settings', icon: LayoutTemplate },
+    { id: 'appearance', label: 'Appearance', icon: Palette },
     { id: 'notifications', label: ap.notifications, badge: unreadNotifCount || undefined, icon: Bell },
     { id: 'support', label: 'Support & Complaints', badge: openTicketsCount || undefined, icon: HeadphonesIcon },
     { id: 'admins', label: 'Admin Management', icon: UserCog },
@@ -1994,6 +2128,14 @@ export const AdminDashboardPage: React.FC = () => {
               <span className="shrink-0 whitespace-nowrap px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-400 text-[#0B1F3A] text-[9px] sm:text-[10px] font-black uppercase tracking-wider">
                 SUPER ADMIN
               </span>
+              {demoMode && (
+                <span
+                  data-no-translate="true"
+                  className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-rose-500 text-white text-[9px] sm:text-[10px] font-black uppercase tracking-wider"
+                >
+                  DEMO MODE
+                </span>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -2088,7 +2230,15 @@ export const AdminDashboardPage: React.FC = () => {
                           <button
                             key={item.id}
                             type="button"
-                            onClick={() => handleSelectNav(item.menuId)}
+                            onClick={() => {
+                              if (item.notifId) {
+                                void updateDoc(doc(db, 'notifications', item.notifId), { read: true }).catch(() => {});
+                                setNotifications((prev) =>
+                                  prev.map((n) => (n.id === item.notifId ? { ...n, read: true } : n)),
+                                );
+                              }
+                              handleSelectNav(item.menuId);
+                            }}
                             className={`w-full px-2.5 py-2 rounded-lg text-left hover:bg-slate-50 cursor-pointer flex items-start justify-between gap-2 ${
                               item.unseen ? 'bg-red-50/50' : ''
                             }`}
@@ -2312,17 +2462,39 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         )}
 
+        {!hasMenuAccess(adminRole, adminPermissions, tab) ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
+            <ShieldCheck className="w-8 h-8 text-amber-600 mx-auto" />
+            <h2 className="font-display font-bold text-base text-slate-900">Module Access Restricted</h2>
+            <p className="text-xs text-slate-500">
+              Your admin role ({adminRole ? ADMIN_ROLE_LABELS[adminRole] : 'Admin'}) does not have permission to open this module.
+            </p>
+            {navItems[0] && (
+              <button
+                type="button"
+                onClick={() => handleSelectNav(navItems[0].id)}
+                className="h-9 px-4 rounded-lg bg-[#0B5ED7] text-white text-xs font-semibold cursor-pointer"
+              >
+                Go to {navItems[0].label}
+              </button>
+            )}
+          </div>
+        ) : (
+        <>
         {/* ==================== 1. DASHBOARD ==================== */}
         {tab === 'dashboard' && (
           <AdminDashboardOverview
-            sellers={sellers}
+            sellers={displayedSellers}
             requests={requests}
             customers={customers}
-            products={adminProducts}
-            orders={orders}
-            sellerOrders={sellerOrders}
+            products={displayedProducts}
+            orders={displayedOrders}
+            sellerOrders={displayedSellerOrders}
             payouts={payouts}
             disputes={disputes}
+            demoMode={demoMode}
+            togglingDemoMode={togglingDemoMode}
+            onToggleDemoMode={handleToggleDemoMode}
             onGoToTab={handleSelectNav}
             onRefreshAll={() => void loadAllAdminData()}
             loading={dataLoading}
@@ -2499,7 +2671,7 @@ export const AdminDashboardPage: React.FC = () => {
         {/* ==================== 3. SELLER MANAGEMENT ==================== */}
         {tab === 'sellers' && (
           <SuperAdminSellersPanel
-            sellers={sellers}
+            sellers={displayedSellers}
             requests={requests}
             loading={dataLoading}
             onRefresh={() => void loadAllAdminData()}
@@ -2512,7 +2684,7 @@ export const AdminDashboardPage: React.FC = () => {
         {tab === 'customers' && (
           <CustomerManagementPanel
             customers={customers}
-            orders={orders}
+            orders={displayedOrders}
             disputes={disputes}
             walletTransactions={walletTransactions}
             onRefresh={() => void loadAllAdminData()}
@@ -2526,9 +2698,9 @@ export const AdminDashboardPage: React.FC = () => {
         {/* ==================== 5. PRODUCT MANAGEMENT ==================== */}
         {tab === 'products' && (
           <ProductManagementPanel
-            products={adminProducts}
+            products={displayedProducts}
             categories={adminCategories}
-            sellers={sellers}
+            sellers={displayedSellers}
             adminUid={firebaseUser.uid}
             onRefresh={() => void loadAllAdminData()}
             onLog={(action, targetType, targetId, details) =>
@@ -2541,7 +2713,7 @@ export const AdminDashboardPage: React.FC = () => {
         {/* ==================== 6. PRODUCT MODERATION ==================== */}
         {tab === 'moderation' && (
           <SuperAdminModerationPanel
-            products={adminProducts}
+            products={displayedProducts}
             loading={dataLoading}
             onRefresh={() => void loadAllAdminData()}
             onModerateProduct={handleModerateProduct}
@@ -2552,7 +2724,7 @@ export const AdminDashboardPage: React.FC = () => {
         {tab === 'categories' && (
           <CategoriesAttributesPanel
             categories={adminCategories}
-            products={adminProducts}
+            products={displayedProducts}
             brands={brands}
             attributes={attributes}
             onSaveCategory={handleSaveCategory}
@@ -2568,8 +2740,8 @@ export const AdminDashboardPage: React.FC = () => {
         {/* ==================== 8. ORDERS MANAGEMENT ==================== */}
         {tab === 'orders' && (
           <OrdersManagementPanel
-            orders={orders}
-            sellerOrders={sellerOrders}
+            orders={displayedOrders}
+            sellerOrders={displayedSellerOrders}
             adminEmail={firebaseUser.email || 'admin'}
             onRefresh={() => void loadAllAdminData()}
             onLog={(action, targetType, targetId, details) =>
@@ -2718,17 +2890,27 @@ export const AdminDashboardPage: React.FC = () => {
         {/* ==================== 16. ANALYTICS & REPORTS ==================== */}
         {tab === 'analytics' && (
           <AnalyticsReportsPanel
-            orders={orders}
-            sellerOrders={sellerOrders}
+            orders={displayedOrders}
+            sellerOrders={displayedSellerOrders}
             customers={customers}
-            sellers={sellers}
+            sellers={displayedSellers}
           />
         )}
 
-        {/* ==================== 17. WEBSITE MANAGEMENT ==================== */}
+        {/* ==================== 17. WEBSITE SETTINGS ==================== */}
         {tab === 'website' && (
           <div className="space-y-5">
-            <WebsiteControlsCard />
+            <div>
+              <h2 className="font-display font-bold text-xl text-slate-900">Website Settings</h2>
+              <p className="text-xs text-slate-500">
+                Toggle Demo Mode, manage website logo, homepage sliders, and static pages.
+              </p>
+            </div>
+            <WebsiteControlsCard
+              demoMode={demoMode}
+              togglingDemoMode={togglingDemoMode}
+              onToggleDemoMode={handleToggleDemoMode}
+            />
 
             {/* Website & App Logo Upload */}
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
@@ -2817,17 +2999,6 @@ export const AdminDashboardPage: React.FC = () => {
                     className="w-full h-9 px-3 rounded-lg border border-slate-200"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Footer About Text</label>
-                  <textarea
-                    rows={2}
-                    value={config.footer.aboutText}
-                    onChange={(e) =>
-                      updateConfig((p) => ({ ...p, footer: { ...p.footer, aboutText: e.target.value } }))
-                    }
-                    className="w-full p-2.5 rounded-lg border border-slate-200"
-                  />
-                </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Main Theme Color</label>
                   <input
@@ -2912,11 +3083,27 @@ export const AdminDashboardPage: React.FC = () => {
             }
             showToast={showToast}
             onResetAllData={handleResetAllMarketplaceData}
+            fbaEnabled={fbaEnabled}
+            togglingFba={togglingFba}
+            onToggleFba={handleToggleFba}
+          />
+        )}
+
+        {/* ==================== APPEARANCE > BANNER SETTINGS ==================== */}
+        {tab === 'appearance' && (
+          <BannerSettingsPanel
+            adminEmail={firebaseUser.email || ''}
+            onLog={(action, targetType, targetId, details) =>
+              recordLog(action, 'appearance', targetType, targetId, details)
+            }
+            showToast={showToast}
           />
         )}
 
         {/* ==================== 22. ACTIVITY LOGS ==================== */}
         {tab === 'activity-logs' && <ActivityLogsPanel logs={activityLogs} />}
+        </>
+        )}
 
       </main>
       </div>
@@ -3074,7 +3261,7 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* Mobile Super Admin Bottom Navigation */}
+      {/* Mobile Super Admin Bottom Navigation (RBAC-filtered) */}
       <nav
         aria-label="Super Admin Bottom Navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 h-16 px-2 shadow-[0_-2px_10px_rgba(0,0,0,0.05)]"
@@ -3086,28 +3273,30 @@ export const AdminDashboardPage: React.FC = () => {
             { id: 'orders' as AdminTab, label: 'Orders', icon: ShoppingCart, badge: unseenCountsByMenu.orders || 0 },
             { id: 'payments' as AdminTab, label: 'Payments', icon: Receipt, badge: unseenCountsByMenu.payments || 0 },
             { id: 'general-settings' as AdminTab, label: 'Settings', icon: Settings },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectNav(item.id)}
-                className={`relative flex flex-col items-center justify-center flex-1 min-w-0 px-0.5 h-full gap-0.5 text-[10px] sm:text-[11px] font-medium cursor-pointer transition-colors ${
-                  active ? 'text-[#0B5ED7]' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <Icon className="w-5 h-5 shrink-0" />
-                <span className="truncate max-w-full">{item.label}</span>
-                {Boolean(item.badge && item.badge > 0) && (
-                  <span className="absolute top-1.5 right-1/2 translate-x-4 min-w-[16px] h-4 px-1 rounded-full bg-[#FF0000] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          ]
+            .filter((item) => hasMenuAccess(adminRole, adminPermissions, item.id))
+            .map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectNav(item.id)}
+                  className={`relative flex flex-col items-center justify-center flex-1 min-w-0 px-0.5 h-full gap-0.5 text-[10px] sm:text-[11px] font-medium cursor-pointer transition-colors ${
+                    active ? 'text-[#0B5ED7]' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" />
+                  <span className="truncate max-w-full">{item.label}</span>
+                  {Boolean(item.badge && item.badge > 0) && (
+                    <span className="absolute top-1.5 right-1/2 translate-x-4 min-w-[16px] h-4 px-1 rounded-full bg-[#FF0000] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
         </div>
       </nav>
     </div>

@@ -6,6 +6,7 @@ import {
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
+  signOut,
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -21,12 +22,14 @@ import {
   Phone,
   ShieldCheck,
   ShoppingBag,
+  Store,
   User as UserIcon,
 } from 'lucide-react';
 import { auth, db, isSuperAdminEmail } from '../lib/firebase';
+import { notifyAdminNewSellerRequest } from '../lib/sellerNotifications';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { resolveUserRoles } from '../lib/roleRouting';
+import { resolvePrimaryRole, saveActiveModePreference } from '../lib/roleRouting';
 import { UserProfile } from '../types/marketplace';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -114,8 +117,9 @@ function formatAuthError(err: unknown, mode: 'login' | 'signup' | 'forgot'): str
 const AuthCardShell: React.FC<{
   title: string;
   subtitle: string;
+  icon?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, subtitle, children }) => {
+}> = ({ title, subtitle, icon, children }) => {
   const { config } = useSiteConfig();
   return (
     <div className="max-w-md mx-auto px-4 py-8 sm:py-12">
@@ -125,7 +129,7 @@ const AuthCardShell: React.FC<{
             className="w-12 h-12 rounded-xl text-white flex items-center justify-center mx-auto shadow-xs"
             style={{ backgroundColor: config.theme.mainColor || '#0B5ED7' }}
           >
-            <ShoppingBag className="w-6 h-6" />
+            {icon || <ShoppingBag className="w-6 h-6" />}
           </div>
           <h1 className="font-display font-extrabold text-xl sm:text-2xl text-slate-900">
             {title}
@@ -142,15 +146,18 @@ const AuthCardShell: React.FC<{
   );
 };
 
-const OptionalGoogleSection: React.FC<{ disabled?: boolean }> = ({ disabled }) => {
-  const { loginWithGoogle, requestRoleRedirectOnNextLogin } = useMarketplace();
+const OptionalGoogleSection: React.FC<{
+  disabled?: boolean;
+  portalRole: 'buyer' | 'seller';
+  intent: 'login' | 'signup';
+}> = ({ disabled, portalRole, intent }) => {
+  const { loginWithGoogle } = useMarketplace();
   const [googleBusy, setGoogleBusy] = useState(false);
 
   const handleGoogle = async () => {
     setGoogleBusy(true);
     try {
-      requestRoleRedirectOnNextLogin();
-      await loginWithGoogle();
+      await loginWithGoogle(portalRole, intent);
     } finally {
       setGoogleBusy(false);
     }
@@ -172,19 +179,31 @@ const OptionalGoogleSection: React.FC<{ disabled?: boolean }> = ({ disabled }) =
         className="w-full h-11 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
       >
         {googleBusy ? <Loader2 className="w-4 h-4 animate-spin text-slate-500" /> : <GoogleLogo />}
-        <span>Continue with Google</span>
+        <span>
+          {intent === 'signup'
+            ? `Continue with Google (${portalRole === 'seller' ? 'Seller' : 'Buyer'})`
+            : `Continue with Google as ${portalRole === 'seller' ? 'Seller' : 'Buyer'}`}
+        </span>
       </button>
     </div>
   );
 };
 
 // ============================================================================
-// A) SIGN UP PAGE (/signup)
+// A) SIGN UP PAGE (/signup) — 1 Email = 1 Role Forever
 // ============================================================================
 export const SignUpPage: React.FC = () => {
-  const { navigate, showToast, switchMode } = useMarketplace();
+  const {
+    navigate,
+    showToast,
+    authPortalRole,
+    setAuthPortalRole,
+    authErrorBanner,
+    setAuthErrorBanner,
+  } = useMarketplace();
   const { config } = useSiteConfig();
 
+  const [selectedRole, setSelectedRole] = useState<'buyer' | 'seller'>(authPortalRole || 'buyer');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -196,9 +215,17 @@ export const SignUpPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const handleRoleSelect = (role: 'buyer' | 'seller') => {
+    setSelectedRole(role);
+    setAuthPortalRole(role);
+    setError('');
+    setAuthErrorBanner(null);
+  };
+
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setAuthErrorBanner(null);
 
     const cleanName = fullName.trim();
     const cleanEmail = email.trim().toLowerCase();
@@ -241,8 +268,8 @@ export const SignUpPage: React.FC = () => {
         displayName: cleanName.slice(0, 120),
         email: cleanEmail,
         phone: cleanPhone.slice(0, 32),
-        role: 'buyer',
-        roles: ['buyer'],
+        // Strict 1 Email = 1 Role Forever: single role ('buyer' or 'seller'), no roles array
+        role: selectedRole,
         isSeller: false,
         sellerStatus: 'none',
         pendingSeller: false,
@@ -254,8 +281,19 @@ export const SignUpPage: React.FC = () => {
       };
       await setDoc(doc(db, 'users', user.uid), profileDoc, { merge: true });
 
-      showToast('Welcome to AbbasiHub!', 'success');
-      switchMode('buyer');
+      if (selectedRole === 'seller') {
+        void notifyAdminNewSellerRequest({
+          uid: user.uid,
+          sellerName: cleanName,
+          sellerEmail: cleanEmail,
+          source: 'signup',
+        });
+        showToast('Seller account created! Complete your store details for Admin approval.', 'success');
+        navigate('seller-onboarding');
+      } else {
+        showToast('Welcome to AbbasiHub!', 'success');
+        navigate('home');
+      }
     } catch (err) {
       setError(formatAuthError(err, 'signup'));
     } finally {
@@ -263,18 +301,65 @@ export const SignUpPage: React.FC = () => {
     }
   };
 
+  const displayError = error || authErrorBanner;
+
   return (
     <AuthCardShell
-      title="Create Your AbbasiHub Account"
-      subtitle="Shop faster, track orders, and manage your Buyer Wallet."
+      title={selectedRole === 'seller' ? 'Create Seller Account' : 'Create Buyer Account'}
+      subtitle={
+        selectedRole === 'seller'
+          ? 'Open your store on AbbasiHub. Dedicated Seller Center & Seller Wallet.'
+          : 'Shop trusted products, track orders, and manage your Buyer Wallet.'
+      }
+      icon={selectedRole === 'seller' ? <Store className="w-6 h-6" /> : <ShoppingBag className="w-6 h-6" />}
     >
-      {error && (
+      {/* Strict 1 Email = 1 Role Forever Selector */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => handleRoleSelect('buyer')}
+            className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+              selectedRole === 'buyer'
+                ? 'border-[#0B5ED7] bg-[#EBF3FF] ring-2 ring-[#0B5ED7]/20'
+                : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-slate-900">
+              <ShoppingBag className={`w-4 h-4 ${selectedRole === 'buyer' ? 'text-[#0B5ED7]' : 'text-slate-500'}`} />
+              <span>Join as Buyer</span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">Shop, cart, orders &amp; Buyer Wallet</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleRoleSelect('seller')}
+            className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+              selectedRole === 'seller'
+                ? 'border-[#0B5ED7] bg-[#EBF3FF] ring-2 ring-[#0B5ED7]/20'
+                : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-slate-900">
+              <Store className={`w-4 h-4 ${selectedRole === 'seller' ? 'text-[#0B5ED7]' : 'text-slate-500'}`} />
+              <span>Join as Seller</span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">Sell products &amp; Seller Wallet</p>
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 text-center font-medium">
+          1 Email = 1 Account Role permanently. Use a separate email if you need the other role.
+        </p>
+      </div>
+
+      {displayError && (
         <div
           role="alert"
           className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-semibold text-red-700 flex items-start gap-2"
         >
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+          <span>{displayError}</span>
         </div>
       )}
 
@@ -418,20 +503,26 @@ export const SignUpPage: React.FC = () => {
           style={{ backgroundColor: config.theme.buttonColor || '#0B5ED7' }}
         >
           {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-          <span>{submitting ? 'Creating Account...' : 'Create Account'}</span>
+          <span>
+            {submitting
+              ? 'Creating Account...'
+              : selectedRole === 'seller'
+                ? 'Create Seller Account'
+                : 'Create Buyer Account'}
+          </span>
         </button>
       </form>
 
-      <OptionalGoogleSection disabled={submitting} />
+      <OptionalGoogleSection disabled={submitting} portalRole={selectedRole} intent="signup" />
 
       <div className="text-center text-xs text-slate-600 pt-1">
         Already have an account?{' '}
         <button
           type="button"
-          onClick={() => navigate('login')}
+          onClick={() => navigate('login', { authRole: selectedRole })}
           className="font-bold text-[#0B5ED7] hover:underline cursor-pointer"
         >
-          Login
+          Login as {selectedRole === 'seller' ? 'Seller' : 'Buyer'}
         </button>
       </div>
     </AuthCardShell>
@@ -439,12 +530,20 @@ export const SignUpPage: React.FC = () => {
 };
 
 // ============================================================================
-// B) LOGIN PAGE (/login)
+// B) LOGIN PAGE (/login) — Buyer Login vs Seller Login
 // ============================================================================
 export const LoginPage: React.FC = () => {
-  const { navigate, showToast } = useMarketplace();
+  const {
+    navigate,
+    showToast,
+    authPortalRole,
+    setAuthPortalRole,
+    authErrorBanner,
+    setAuthErrorBanner,
+  } = useMarketplace();
   const { config } = useSiteConfig();
 
+  const [portal, setPortal] = useState<'buyer' | 'seller'>(authPortalRole || 'buyer');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -452,9 +551,21 @@ export const LoginPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  React.useEffect(() => {
+    setPortal(authPortalRole || 'buyer');
+  }, [authPortalRole]);
+
+  const switchPortal = (nextPortal: 'buyer' | 'seller') => {
+    setPortal(nextPortal);
+    setAuthPortalRole(nextPortal);
+    setError('');
+    setAuthErrorBanner(null);
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setAuthErrorBanner(null);
 
     const cleanId = identifier.trim();
     if (!cleanId) {
@@ -484,22 +595,41 @@ export const LoginPage: React.FC = () => {
       const cred = await signInWithEmailAndPassword(auth, cleanId.toLowerCase(), password);
       const user = cred.user;
 
-      // Check role to route strictly (Super Admin -> /admin; Buyer/Dual-Role -> Home in Buyer Mode)
+      // Verify exact account role from Firestore & custom claims
       let isAdminDoc = false;
+      let hasSuperAdminClaim = false;
+      let hasAdminClaim = false;
       let prof: UserProfile | null = null;
-      const [uSnap, aSnap] = await Promise.all([
+      const [tokenResult, uSnap, aSnap] = await Promise.all([
+        user.getIdTokenResult().catch(() => null),
         getDoc(doc(db, 'users', user.uid)).catch(() => null),
         getDoc(doc(db, 'admins', user.uid)).catch(() => null),
       ]);
-      if (aSnap && aSnap.exists()) {
-        const aData = aSnap.data() as { role?: string; active?: boolean };
-        isAdminDoc = aData.active !== false && (aData.role === 'super_admin' || aData.role === 'admin');
+      const aData = aSnap && aSnap.exists() ? (aSnap.data() as { role?: string; active?: boolean }) : null;
+      const isDeactivatedAdmin = Boolean(aData && aData.active === false);
+      if (!isDeactivatedAdmin && tokenResult?.claims) {
+        hasSuperAdminClaim = tokenResult.claims.super_admin === true;
+        hasAdminClaim = tokenResult.claims.admin === true;
+      }
+      if (aData && aData.active !== false) {
+        const validAdminRoles = new Set([
+          'super_admin',
+          'admin',
+          'operations_admin',
+          'product_manager',
+          'order_manager',
+          'finance_manager',
+          'support_manager',
+        ]);
+        isAdminDoc = validAdminRoles.has(aData.role || '');
       }
       if (uSnap && uSnap.exists()) {
         prof = uSnap.data() as UserProfile;
       }
 
-      const resolvedRoles = resolveUserRoles({
+      const resolvedPrimary = resolvePrimaryRole({
+        hasSuperAdminClaim,
+        hasAdminClaim,
         isAdminDoc,
         isKnownSuperAdminEmail: isSuperAdminEmail(user.email),
         profileRole: prof?.role || null,
@@ -509,10 +639,41 @@ export const LoginPage: React.FC = () => {
         pendingSeller: prof?.pendingSeller,
       });
 
+      // Protect Seller Login from buyer-only accounts, while allowing Seller accounts to also sign in to Buyer Mode without creating separate accounts
+      if (resolvedPrimary !== 'super_admin') {
+        if (portal === 'seller' && resolvedPrimary === 'buyer') {
+          await signOut(auth);
+          const msg =
+            'This email is registered as a Buyer. Login as Buyer and use Become a Seller, or sign up with a Seller account.';
+          setError(msg);
+          showToast(msg, 'error');
+          return;
+        }
+      }
+
+      const isApprovedSeller =
+        prof?.isSeller === true && prof?.sellerStatus === 'approved';
+      const hasSubmittedStore =
+        isApprovedSeller ||
+        prof?.sellerStatus === 'pending' ||
+        prof?.pendingSeller === true;
+
       showToast('Login Successful!', 'success');
-      if (resolvedRoles.includes('super_admin')) {
+      if (resolvedPrimary === 'super_admin') {
         navigate('admin-dashboard');
+      } else if (portal === 'buyer') {
+        saveActiveModePreference('buyer', user.uid);
+        navigate('home');
+      } else if (resolvedPrimary === 'seller') {
+        if (isApprovedSeller) {
+          saveActiveModePreference('seller', user.uid);
+          navigate('seller-dashboard');
+        } else {
+          saveActiveModePreference('buyer', user.uid);
+          navigate(hasSubmittedStore ? 'seller-onboarding' : 'seller-onboarding');
+        }
       } else {
+        saveActiveModePreference('buyer', user.uid);
         navigate('home');
       }
     } catch (err) {
@@ -522,25 +683,56 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const displayError = error || authErrorBanner;
+
   return (
     <AuthCardShell
-      title="Welcome Back! Login to AbbasiHub"
-      subtitle="Sign in to access your account, orders, and Buyer Wallet."
+      title={portal === 'seller' ? 'Seller Center Login' : 'Buyer Account Login'}
+      subtitle={
+        portal === 'seller'
+          ? 'Sign in with your Seller email to manage products, orders, and Seller Wallet.'
+          : 'Sign in with your Buyer email to shop, track orders, and access Buyer Wallet.'
+      }
+      icon={portal === 'seller' ? <Store className="w-6 h-6" /> : <ShoppingBag className="w-6 h-6" />}
     >
-      {error && (
+      {/* Buyer Login | Seller Login Portal Switcher */}
+      <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+        <button
+          type="button"
+          onClick={() => switchPortal('buyer')}
+          className={`h-10 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            portal === 'buyer' ? 'bg-white text-[#0B5ED7] shadow-xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4" />
+          <span>Login as Buyer</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => switchPortal('seller')}
+          className={`h-10 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+            portal === 'seller' ? 'bg-white text-[#0B5ED7] shadow-xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Store className="w-4 h-4" />
+          <span>Login as Seller</span>
+        </button>
+      </div>
+
+      {displayError && (
         <div
           role="alert"
           className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-semibold text-red-700 flex items-start gap-2"
         >
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+          <span>{displayError}</span>
         </div>
       )}
 
       <form onSubmit={handleLogin} className="space-y-4">
         <div>
           <label htmlFor="login-email" className="block text-xs font-semibold text-slate-700 mb-1">
-            Email or Phone *
+            {portal === 'seller' ? 'Seller Email *' : 'Buyer Email *'}
           </label>
           <div className="relative">
             <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -551,7 +743,7 @@ export const LoginPage: React.FC = () => {
               dir="ltr"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="you@example.com or 03XX-XXXXXXX"
+              placeholder={portal === 'seller' ? 'seller@example.com' : 'buyer@example.com'}
               className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm text-slate-900 outline-none focus:border-[#0B5ED7] transition-colors"
             />
           </div>
@@ -609,20 +801,26 @@ export const LoginPage: React.FC = () => {
           style={{ backgroundColor: config.theme.buttonColor || '#0B5ED7' }}
         >
           {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-          <span>{submitting ? 'Signing In...' : 'Login'}</span>
+          <span>
+            {submitting
+              ? 'Signing In...'
+              : portal === 'seller'
+                ? 'Login as Seller'
+                : 'Login as Buyer'}
+          </span>
         </button>
       </form>
 
-      <OptionalGoogleSection disabled={submitting} />
+      <OptionalGoogleSection disabled={submitting} portalRole={portal} intent="login" />
 
       <div className="text-center text-xs text-slate-600 pt-1">
-        Don&apos;t have an account?{' '}
+        Don&apos;t have a {portal === 'seller' ? 'Seller' : 'Buyer'} account?{' '}
         <button
           type="button"
-          onClick={() => navigate('signup')}
+          onClick={() => navigate('signup', { authRole: portal })}
           className="font-bold text-[#0B5ED7] hover:underline cursor-pointer"
         >
-          Sign Up
+          Join as {portal === 'seller' ? 'Seller' : 'Buyer'}
         </button>
       </div>
     </AuthCardShell>

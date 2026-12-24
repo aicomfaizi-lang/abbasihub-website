@@ -27,8 +27,9 @@ import { formatPrice } from '../data/catalog';
 import { ProductVisual } from './VisualAssets';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { OnlineStatusDot } from './OfflineCenter';
-import { ModeSwitcherToggle } from './ModeSwitcherToggle';
 import { getMainProductImage } from '../lib/productImages';
+import { ModeSwitcherToggle } from './ModeSwitcherToggle';
+import { LoginDropdown } from './LoginDropdown';
 
 interface HeaderProps {
   onHeightChange?: (height: number) => void;
@@ -57,20 +58,32 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
     translateCat,
     detectedLocaleNote,
     firebaseUser,
+    isAdmin,
+    hasSellerRole,
+    sellerStatus,
+    activeMode,
     logout,
     cartCount,
     wishlist,
     compareList,
     darkMode,
     toggleDarkMode,
-    hasSellerRole,
-    sellerStatus,
-    isDualRole,
-    switchMode,
+    demoMode,
     showToast,
   } = useMarketplace();
   const { config } = useSiteConfig();
   const headerRef = useRef<HTMLElement | null>(null);
+  const logoHoldTimerRef = useRef<number | null>(null);
+  const logoHoldTriggeredRef = useRef(false);
+
+  const clearLogoHoldTimer = () => {
+    if (logoHoldTimerRef.current !== null) {
+      window.clearTimeout(logoHoldTimerRef.current);
+      logoHoldTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearLogoHoldTimer, []);
 
   useEffect(() => {
     if (!onHeightChange) return;
@@ -162,17 +175,20 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
           </div>
 
           <div className="flex items-center gap-1 sm:gap-2.5 shrink-0 ms-auto">
+            {demoMode && (
+              <span
+                data-no-translate="true"
+                className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black uppercase tracking-wider shrink-0 shadow-2xs"
+              >
+                DEMO MODE
+              </span>
+            )}
             <button
               onClick={() => navigate('track-order')}
               className="hidden md:inline whitespace-nowrap hover:underline cursor-pointer"
             >
               {t.trackOrder}
             </button>
-            {isDualRole && (
-              <div className="hidden md:flex items-center">
-                <ModeSwitcherToggle active="buyer" tone="dark" compact />
-              </div>
-            )}
 
             {/* 30 Languages Selector */}
             <select
@@ -244,10 +260,31 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
               <Menu className="w-5 h-5" />
             </button>
 
-            {/* Brand Logo */}
+            {/* Brand Logo (3-second press-and-hold opens Secret Admin Login) */}
             <button
-              onClick={() => navigate('home')}
-              className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer text-start"
+              type="button"
+              onPointerDown={(e) => {
+                if (e.button !== 0 && e.pointerType === 'mouse') return;
+                clearLogoHoldTimer();
+                logoHoldTriggeredRef.current = false;
+                logoHoldTimerRef.current = window.setTimeout(() => {
+                  logoHoldTimerRef.current = null;
+                  logoHoldTriggeredRef.current = true;
+                  navigate('admin-dashboard');
+                }, 3000);
+              }}
+              onPointerUp={clearLogoHoldTimer}
+              onPointerLeave={clearLogoHoldTimer}
+              onPointerCancel={clearLogoHoldTimer}
+              onContextMenu={(e) => e.preventDefault()}
+              onClick={() => {
+                if (logoHoldTriggeredRef.current) {
+                  logoHoldTriggeredRef.current = false;
+                  return;
+                }
+                navigate('home');
+              }}
+              className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer text-start select-none [touch-action:manipulation]"
             >
               {config.header.logoImage ? (
                 <img
@@ -277,38 +314,27 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                   {t.tagline}
                 </div>
               </div>
-              <span
-                data-no-translate="true"
-                className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-blue-100 text-[#0B5ED7] text-[10px] font-extrabold uppercase tracking-wider shrink-0"
-              >
-                BUYER
-              </span>
+              {!firebaseUser && (
+                <span
+                  data-no-translate="true"
+                  className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-blue-100 text-[#0B5ED7] text-[10px] font-extrabold uppercase tracking-wider shrink-0"
+                >
+                  BUYER
+                </span>
+              )}
             </button>
           </div>
 
           {/* Action Icons (always aligned across from Logo & Name on mobile row 1) */}
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 ms-auto md:order-3">
             <OnlineStatusDot className="me-0.5 sm:me-2" />
-            {/* Account Dropdown (Logged In) or [ Login ] [ Sign Up ] Buttons (Logged Out) */}
+            {/* After Login: Buyer / Seller Mode Switcher + Account Dropdown. Before Login: Single Login dropdown */}
             {!firebaseUser ? (
-              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => navigate('login')}
-                  className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
-                >
-                  Login
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('signup')}
-                  className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
-                >
-                  Sign Up
-                </button>
-              </div>
+              <LoginDropdown />
             ) : (
-            <div className="relative">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <ModeSwitcherToggle />
+              <div className="relative">
               <button
                 onClick={() => setShowAccountMenu((o) => !o)}
                 className="flex items-center gap-1.5 px-2 py-2 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
@@ -344,25 +370,17 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                   <div className="text-xs text-slate-500 truncate">{firebaseUser.email}</div>
                 </div>
                 <button
-                  onClick={() => { setShowAccountMenu(false); navigate('account'); }}
+                  onClick={() => { setShowAccountMenu(false); navigate('account', { accountSection: 'menu' }); }}
                   className="w-full px-4 py-2 text-sm text-start text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  {ap.buyerWallet}
+                  Buyer Account
                 </button>
-                {isDualRole && (
-                  <button
-                    onClick={() => { setShowAccountMenu(false); switchMode('seller'); }}
-                    className="w-full px-4 py-2 text-sm text-start font-semibold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
-                  >
-                    <Store className="w-4 h-4" />
-                    Seller Mode
-                  </button>
-                )}
-                {!hasSellerRole && sellerStatus === 'pending' && (
-                  <div className="px-4 py-2 text-[11px] font-semibold text-amber-800 bg-amber-50 border-y border-amber-100">
-                    Seller Request Pending Approval
-                  </div>
-                )}
+                <button
+                  onClick={() => { setShowAccountMenu(false); navigate('track-order'); }}
+                  className="w-full px-4 py-2 text-sm text-start text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  My Orders
+                </button>
                 <button
                   onClick={() => { setShowAccountMenu(false); navigate('wishlist'); }}
                   className="w-full px-4 py-2 text-sm text-start text-slate-700 hover:bg-slate-50 cursor-pointer"
@@ -386,7 +404,8 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                 </div>
               </div>
             )}
-          </div>
+              </div>
+            </div>
           )}
 
           <button
@@ -596,12 +615,6 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
               {t.books}
             </button>
           </div>
-
-          {isDualRole && (
-            <div className="flex items-center gap-2 shrink-0">
-              <ModeSwitcherToggle active="buyer" tone="light" compact />
-            </div>
-          )}
         </div>
       </nav>
 
@@ -679,20 +692,27 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                 </div>
 
                 <div className="p-4 space-y-4">
-                  {/* Mode Switcher — ONLY for approved sellers (isSeller===true && sellerStatus==='approved') */}
-                  {isDualRole && (
-                    <div className="pb-3 border-b border-slate-100">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-2">
-                        Mode Switcher
+                  {/* Logged-out Login Options OR Logged-in Mode Switcher */}
+                  {!firebaseUser ? (
+                    <div className="pb-3 border-b border-slate-100 space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                        Account Sign In
                       </div>
-                      <ModeSwitcherToggle active="buyer" tone="light" compact />
+                      <LoginDropdown fullWidth onAfterSelect={() => setMobileMenuOpen(false)} />
+                    </div>
+                  ) : !isAdmin && (
+                    <div className="pb-3 border-b border-slate-100">
+                      <ModeSwitcherToggle
+                        variant="panel"
+                        onAfterSelect={() => setMobileMenuOpen(false)}
+                      />
                     </div>
                   )}
 
-                  {/* My Wallet */}
+                  {/* My Wallet (Buyer Wallet Only) */}
                   <div>
                     <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-3 mb-1.5">
-                      {hasSellerRole ? 'My Wallet (Buyer & Seller)' : 'My Wallet (Buyer Only)'}
+                      Buyer Wallet
                     </div>
                     <button
                       type="button"
@@ -700,7 +720,7 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                       className="w-full text-start px-3 py-2.5 rounded-lg text-sm font-semibold text-[#0B5ED7] bg-blue-50/70 hover:bg-blue-50 flex items-center gap-2.5 cursor-pointer"
                     >
                       <Wallet className="w-4 h-4 shrink-0" />
-                      <span>{hasSellerRole ? 'Open Wallets' : 'Buyer Wallet'}</span>
+                      <span>Buyer Wallet</span>
                     </button>
                   </div>
 
@@ -713,25 +733,8 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                     <button onClick={() => { setMobileMenuOpen(false); navigate('category', { categoryId: 'deals' }); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.todaysDeals}</button>
                     <button onClick={() => { setMobileMenuOpen(false); navigate('category', { categoryId: 'bestsellers' }); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.bestSellers}</button>
                     <button onClick={() => { setMobileMenuOpen(false); navigate('wishlist'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.wishlist} ({wishlist.length})</button>
-                    <button onClick={() => { setMobileMenuOpen(false); navigate('track-order'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.trackOrder}</button>
+                    <button onClick={() => { setMobileMenuOpen(false); navigate('track-order'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">My Orders</button>
                   </div>
-
-                  {/* My Selling — ONLY shown when isSeller===true && sellerStatus==='approved' */}
-                  {hasSellerRole && isDualRole && (
-                    <div className="pt-3 border-t border-slate-100 space-y-1">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 px-3 mb-1.5">
-                        My Selling
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => { setMobileMenuOpen(false); switchMode('seller'); }}
-                        className="w-full text-start px-3 py-2.5 rounded-lg text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 flex items-center gap-2.5 cursor-pointer"
-                      >
-                        <Store className="w-4 h-4 shrink-0" />
-                        <span>Seller Dashboard</span>
-                      </button>
-                    </div>
-                  )}
 
                   {/* Categories */}
                   <div className="pt-3 border-t border-slate-100">
@@ -791,23 +794,29 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                   <span>{ap.settings}</span>
                 </button>
 
-                {!hasSellerRole && sellerStatus === 'pending' && (
-                  <div className="w-full px-3 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 text-center">
-                    Your Seller Request is Pending - Waiting for Admin Approval
-                  </div>
-                )}
-
-                {!hasSellerRole && sellerStatus === 'none' && (
+                {firebaseUser ? (
                   <button
                     type="button"
                     onClick={() => {
                       setMobileMenuOpen(false);
-                      navigate('seller-onboarding');
+                      void logout();
+                    }}
+                    className="w-full px-3 py-2.5 rounded-lg flex items-center justify-center gap-2 text-sm font-bold text-red-600 bg-red-50 hover:bg-red-100 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span>{ap.signOut}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      navigate('signup', { authRole: 'seller' });
                     }}
                     className="w-full px-3 py-2.5 rounded-lg flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#0B5ED7] hover:bg-[#094BB0] cursor-pointer"
                   >
                     <Store className="w-4 h-4 shrink-0" />
-                    <span>{t.becomeSeller}</span>
+                    <span>Join as Seller</span>
                   </button>
                 )}
               </div>

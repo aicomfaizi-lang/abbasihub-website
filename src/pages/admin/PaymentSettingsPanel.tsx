@@ -429,7 +429,7 @@ export const PaymentSettingsPanel: React.FC<Props> = ({
                       jazzcash: { ...p.jazzcash, instructions: e.target.value },
                     }));
                   }}
-                  placeholder="e.g. Send screenshot on WhatsApp after transfer"
+                  placeholder="e.g. Enter TID and upload screenshot after transfer"
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
                 />
               </div>

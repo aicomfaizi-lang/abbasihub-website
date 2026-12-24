@@ -5,42 +5,34 @@ import {
   ChevronDown,
   CreditCard,
   Facebook,
+  HelpCircle,
   Instagram,
   Mail,
   MapPin,
   MessageCircle,
+  MessageSquare,
   Phone,
   ShieldCheck,
   ShoppingBag,
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
-import { db, WHATSAPP_INTL_NUMBER, WHATSAPP_ORDER_NUMBER } from '../lib/firebase';
+import { db } from '../lib/firebase';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { ALL_PAYMENT_METHODS, resolveCountryPaymentMap } from '../lib/paymentConfig';
+import {
+  FooterLinkConfig,
+  resolveFooterLinkAction,
+} from '../lib/footerSettings';
+import { buildWhatsAppSupportUrl, resolveSupportEmail } from '../lib/supportContact';
+import { stripHtmlToPlainText } from '../lib/richTextHtml';
 import { PWAInstallButton } from './OfflineCenter';
-
-interface FooterLinkItem {
-  label: string;
-  onClick: () => void;
-}
+import { SafeStyledHtml } from './SafeStyledHtml';
+import { SupportContactForm } from './SupportContactForm';
+import { SupportedPaymentsMarquee } from './SupportedPaymentsMarquee';
 
 interface FooterSectionGroup {
   id: string;
   title: string;
-  links: FooterLinkItem[];
-}
-
-function buildAdminSupportWhatsAppUrl(rawNumber: string, message: string): string {
-  const digits = rawNumber.replace(/\D/g, '');
-  let intl = WHATSAPP_INTL_NUMBER;
-  if (digits.length >= 10) {
-    if (digits.startsWith('0')) {
-      intl = `92${digits.slice(1)}`;
-    } else {
-      intl = digits;
-    }
-  }
-  return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
+  links: FooterLinkConfig[];
 }
 
 function safeExternalUrl(url: string): string | null {
@@ -53,92 +45,127 @@ function safeExternalUrl(url: string): string | null {
 }
 
 export const Footer: React.FC = () => {
-  const { navigate, showToast, t, ap, paymentConfig, country, firebaseUser, hasSellerRole } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { navigate, showToast, t, ap } = useMarketplace();
+  const { config, footerSettings } = useSiteConfig();
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [openSectionId, setOpenSectionId] = useState<string | null>(null);
+  const [showContactForm, setShowContactForm] = useState(false);
 
-  const supportWhatsAppNumber = (config.footer.whatsapp || WHATSAPP_ORDER_NUMBER).trim();
-  const supportEmail = (config.footer.email || 'support@abbasihub.pk').trim();
-  const supportPhone = (config.footer.phone || '').trim();
-  const businessAddress = (config.footer.address || '').trim();
-
-  const whatsappSupportUrl = buildAdminSupportWhatsAppUrl(
-    supportWhatsAppNumber,
-    'Assalam-o-Alaikum ABBASIHUB Support! I need help with the marketplace.',
+  const supportEmail = resolveSupportEmail(footerSettings.email || config.footer.email);
+  const supportPhone = (footerSettings.phone || '').trim();
+  const whatsappUrl = buildWhatsAppSupportUrl(
+    footerSettings.whatsappNumber || footerSettings.phone || config.footer.whatsapp || config.footer.phone,
   );
+  const businessAddress = (footerSettings.address || '').trim();
 
   const facebookUrl = safeExternalUrl(config.footer.facebook || '');
   const instagramUrl = safeExternalUrl(config.footer.instagram || '');
   const tiktokUrl = safeExternalUrl(config.footer.tiktok || '');
   const hasSocialLinks = Boolean(facebookUrl || instagramUrl || tiktokUrl);
 
-  const supportedPaymentMethods = useMemo(() => {
-    const resolved = resolveCountryPaymentMap(country, paymentConfig);
-    return ALL_PAYMENT_METHODS.filter((method) => resolved[method.id]);
-  }, [country, paymentConfig]);
+  const hasVisiblePaymentLogos = useMemo(() => {
+    const logos = footerSettings.paymentLogos;
+    return Boolean(
+      logos.visa ||
+        logos.mastercard ||
+        logos.jazzcash ||
+        logos.easypaisa ||
+        logos.cod ||
+        logos.stripe ||
+        logos.paypal ||
+        logos.applePay ||
+        logos.googlePay,
+    );
+  }, [footerSettings.paymentLogos]);
+
+  const goToSupportSection = (hash: string) => {
+    const normalized = hash.startsWith('#') ? hash : `#${hash}`;
+    try {
+      window.history.replaceState(null, '', normalized);
+    } catch {
+      // ignore restricted history environments
+    }
+    navigate('support');
+    window.setTimeout(() => {
+      const target = document.getElementById(normalized.slice(1));
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 120);
+  };
 
   const scrollToAbout = () => {
     const el = document.getElementById('about');
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
-      navigate('support');
+      navigate('home');
+      window.setTimeout(() => {
+        const homeAbout = document.getElementById('about');
+        if (homeAbout) {
+          homeAbout.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          goToSupportSection('contact-support');
+        }
+      }, 150);
+    }
+  };
+
+  const handleLinkClick = (rawHref: string) => {
+    const action = resolveFooterLinkAction(rawHref);
+    switch (action.type) {
+      case 'external':
+        window.open(action.url, '_blank', 'noopener,noreferrer');
+        return;
+      case 'mailto':
+      case 'tel':
+        window.location.href = action.url;
+        return;
+      case 'about':
+        scrollToAbout();
+        return;
+      case 'home':
+        navigate('home');
+        return;
+      case 'track-order':
+        navigate('track-order');
+        return;
+      case 'category':
+        navigate('category', { categoryId: action.categoryId });
+        return;
+      case 'support':
+        if (action.sectionHash) {
+          goToSupportSection(action.sectionHash);
+        } else {
+          navigate('support');
+        }
+        return;
+      default:
+        return;
     }
   };
 
   const footerSections: FooterSectionGroup[] = [
     {
       id: 'about',
-      title: 'ABOUT ABBASI HUB',
-      links: [
-        { label: 'About Us', onClick: scrollToAbout },
-        { label: 'Our Marketplace', onClick: () => navigate('category', { categoryId: 'all' }) },
-        { label: 'Contact Us', onClick: () => navigate('support') },
-      ],
+      title: footerSettings.aboutHeading || 'ABOUT ABBASIHUB',
+      links: footerSettings.aboutLinks,
     },
     {
       id: 'customer-service',
-      title: 'CUSTOMER SERVICE',
-      links: [
-        { label: 'Help Center', onClick: () => navigate('support') },
-        { label: 'Track Order', onClick: () => navigate('track-order') },
-        { label: 'Buyer Protection', onClick: () => navigate('support') },
-        { label: 'Returns & Refunds', onClick: () => navigate('support') },
-        { label: 'FAQs', onClick: () => navigate('support') },
-      ],
+      title: footerSettings.customerServiceHeading || 'CUSTOMER SERVICE',
+      links: footerSettings.customerServiceLinks,
     },
     {
       id: 'shopping',
-      title: 'SHOPPING',
-      links: [
-        { label: 'All Categories', onClick: () => navigate('category', { categoryId: 'all' }) },
-        { label: 'Best Sellers', onClick: () => navigate('category', { categoryId: 'bestsellers' }) },
-        { label: 'New Arrivals', onClick: () => navigate('category', { categoryId: 'new' }) },
-        { label: 'Featured Products', onClick: () => navigate('category', { categoryId: 'all' }) },
-      ],
+      title: footerSettings.shoppingHeading || 'SHOPPING',
+      links: footerSettings.shoppingLinks,
     },
-    ...(hasSellerRole
-      ? [
-          {
-            id: 'sell',
-            title: 'SELLER CENTER',
-            links: [
-              { label: 'Seller Dashboard', onClick: () => navigate('seller-dashboard') },
-            ],
-          },
-        ]
-      : []),
     {
       id: 'policies',
-      title: 'POLICIES',
-      links: [
-        { label: 'Privacy Policy', onClick: () => navigate('support') },
-        { label: 'Terms & Conditions', onClick: () => navigate('support') },
-        { label: 'Shipping Policy', onClick: () => navigate('support') },
-        { label: 'Refund & Return Policy', onClick: () => navigate('support') },
-      ],
+      title: footerSettings.policiesHeading || 'POLICIES',
+      links: footerSettings.policyLinks,
     },
   ];
 
@@ -169,18 +196,28 @@ export const Footer: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const showSupportBox = Boolean(
+    footerSettings.supportHeading ||
+      footerSettings.supportDescription ||
+      footerSettings.showEmailSupportButton ||
+      (footerSettings.showWhatsappButton && whatsappUrl) ||
+      footerSettings.showHelpCenterButton ||
+      footerSettings.showSendMessageButton ||
+      footerSettings.supportNote,
+  );
+
   return (
     <footer className="bg-[#0B1F3A] text-slate-200 mt-12 pb-20">
       {/* Main Footer Grid */}
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 pt-12 pb-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10">
-        {/* Brand, Contact Info & Admin Customer Support */}
-        <div className="lg:col-span-4 space-y-5">
+        {/* Brand, Contact Info & Direct Customer Support */}
+        <div className="lg:col-span-5 space-y-5">
           <div>
             <div className="flex items-center gap-2.5 mb-3">
               {config.header.logoImage ? (
                 <img
                   src={config.header.logoImage}
-                  alt={config.header.logoText || 'ABBASIHUB'}
+                  alt={stripHtmlToPlainText(footerSettings.brandHeading) || config.header.logoText || 'ABBASIHUB'}
                   className="w-9 h-9 rounded-lg object-cover border border-white/15 shrink-0 bg-white"
                 />
               ) : (
@@ -188,17 +225,23 @@ export const Footer: React.FC = () => {
                   <ShoppingBag className="w-5 h-5" />
                 </div>
               )}
-              <div className="font-display font-extrabold text-xl text-white tracking-tight">
-                {config.header.logoText || 'ABBASIHUB'}
+              <div className="font-display font-extrabold text-xl text-white tracking-tight min-w-0 flex-1">
+                <SafeStyledHtml
+                  html={footerSettings.brandHeading}
+                  fallback={config.header.logoText || 'ABBASIHUB'}
+                />
               </div>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              {config.footer.aboutText || `${t.tagline}. ${t.heroSubtitle}`}
-            </p>
+            <SafeStyledHtml
+              as="p"
+              html={footerSettings.aboutText}
+              fallback={`${t.tagline}. ${t.heroSubtitle}`}
+              className="text-sm text-slate-200 leading-relaxed"
+            />
           </div>
 
           {/* Official Contact Information */}
-          <ul className="text-xs text-slate-300 space-y-2">
+          <ul className="text-sm text-slate-200 space-y-2">
             {businessAddress && (
               <li className="flex items-start gap-2.5">
                 <MapPin className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
@@ -216,110 +259,144 @@ export const Footer: React.FC = () => {
                 </a>
               </li>
             )}
-            {supportEmail && (
-              <li className="flex items-center gap-2.5">
-                <Mail className="w-4 h-4 text-blue-400 shrink-0" />
-                <a
-                  href={`mailto:${supportEmail}`}
-                  className="hover:text-white transition-colors break-all"
-                >
-                  {supportEmail}
-                </a>
-              </li>
-            )}
-            {supportWhatsAppNumber && (
-              <li className="flex items-center gap-2.5">
-                <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                <a
-                  href={whatsappSupportUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-white transition-colors"
-                >
-                  WhatsApp: {supportWhatsAppNumber}
-                </a>
-              </li>
-            )}
+            <li className="flex items-center gap-2.5">
+              <Mail className="w-4 h-4 text-blue-400 shrink-0" />
+              <a
+                href={`mailto:${supportEmail}`}
+                className="hover:text-white underline-offset-2 hover:underline transition-colors break-all"
+              >
+                {supportEmail}
+              </a>
+            </li>
           </ul>
 
-          {/* Admin Customer Support Box */}
-          <div className="rounded-xl bg-white/5 border border-white/10 p-4 space-y-3">
-            <div>
-              <div className="font-display font-semibold text-sm text-white">
-                Admin Customer Support
+          {/* Customer Support Box */}
+          {showSupportBox && (
+            <div className="rounded-xl bg-white/5 border border-white/15 p-4 space-y-3">
+              <div>
+                <div className="font-display font-semibold text-sm text-white">
+                  <SafeStyledHtml
+                    html={footerSettings.supportHeading}
+                    fallback="Customer Support"
+                  />
+                </div>
+                {footerSettings.supportDescription && (
+                  <SafeStyledHtml
+                    as="p"
+                    html={footerSettings.supportDescription}
+                    className="text-xs text-slate-300 mt-1 leading-relaxed"
+                  />
+                )}
               </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Need help? Contact our support team directly.
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {footerSettings.showEmailSupportButton && (
+                  <a
+                    href={`mailto:${supportEmail}?subject=${encodeURIComponent('ABBASIHUB Marketplace Support')}`}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0B5ED7] text-white text-xs font-semibold hover:bg-[#094BB0] transition-colors"
+                  >
+                    <Mail className="w-4 h-4 shrink-0" />
+                    Email Support
+                  </a>
+                )}
+                {footerSettings.showWhatsappButton && whatsappUrl && (
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    WhatsApp Support
+                  </a>
+                )}
+                {footerSettings.showHelpCenterButton && (
+                  <button
+                    type="button"
+                    onClick={() => handleLinkClick(footerSettings.helpCenterLink || '/support')}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 border border-white/20 text-white text-xs font-semibold hover:bg-white/20 transition-colors cursor-pointer"
+                  >
+                    <HelpCircle className="w-4 h-4 shrink-0" />
+                    Help Center
+                  </button>
+                )}
+                {footerSettings.showSendMessageButton && (
+                  <button
+                    type="button"
+                    onClick={() => setShowContactForm((prev) => !prev)}
+                    aria-expanded={showContactForm}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 border border-blue-400/40 text-blue-100 text-xs font-semibold hover:bg-white/20 transition-colors cursor-pointer"
+                  >
+                    <MessageSquare className="w-4 h-4 shrink-0" />
+                    {showContactForm ? 'Hide Form' : 'Send a Message'}
+                  </button>
+                )}
+              </div>
+
+              {footerSettings.showSendMessageButton && showContactForm && (
+                <div className="pt-3 border-t border-white/10">
+                  <SupportContactForm variant="dark" compact />
+                </div>
+              )}
+
+              {footerSettings.supportNote && (
+                <SafeStyledHtml
+                  as="p"
+                  html={footerSettings.supportNote}
+                  className="text-xs text-slate-300 leading-relaxed"
+                />
+              )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={whatsappSupportUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#16A34A] text-white text-xs font-semibold hover:bg-[#15803D] transition-colors"
-              >
-                <MessageCircle className="w-4 h-4 shrink-0" />
-                Chat with Admin on WhatsApp
-              </a>
-              <a
-                href={`mailto:${supportEmail}?subject=${encodeURIComponent('ABBASIHUB Marketplace Support')}`}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/10 border border-white/20 text-white text-xs font-semibold hover:bg-white/20 transition-colors"
-              >
-                <Mail className="w-4 h-4 shrink-0" />
-                Email Support
-              </a>
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Admin WhatsApp is for marketplace support only. For product inquiries, please contact the seller directly on the product or store page.
-            </p>
-          </div>
+          )}
 
           {/* Social Links (rendered only when configured) & PWA Install */}
-          <div className="flex flex-wrap items-center gap-3">
-            <PWAInstallButton />
-            {hasSocialLinks && (
-              <div className="flex items-center gap-2">
-                {facebookUrl && (
-                  <a
-                    href={facebookUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Facebook"
-                    className="w-9 h-9 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/20 transition-colors"
-                  >
-                    <Facebook className="w-4 h-4" />
-                  </a>
-                )}
-                {instagramUrl && (
-                  <a
-                    href={instagramUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Instagram"
-                    className="w-9 h-9 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/20 transition-colors"
-                  >
-                    <Instagram className="w-4 h-4" />
-                  </a>
-                )}
-                {tiktokUrl && (
-                  <a
-                    href={tiktokUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="TikTok"
-                    className="h-9 px-3 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/20 transition-colors"
-                  >
-                    TikTok
-                  </a>
-                )}
-              </div>
-            )}
-          </div>
+          {(footerSettings.showInstallAppButton || hasSocialLinks) && (
+            <div className="flex flex-wrap items-center gap-3">
+              {footerSettings.showInstallAppButton && (
+                <PWAInstallButton customLink={footerSettings.installAppLink} />
+              )}
+              {hasSocialLinks && (
+                <div className="flex items-center gap-2">
+                  {facebookUrl && (
+                    <a
+                      href={facebookUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Facebook"
+                      className="w-9 h-9 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/20 transition-colors"
+                    >
+                      <Facebook className="w-4 h-4" />
+                    </a>
+                  )}
+                  {instagramUrl && (
+                    <a
+                      href={instagramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Instagram"
+                      className="w-9 h-9 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/20 transition-colors"
+                    >
+                      <Instagram className="w-4 h-4" />
+                    </a>
+                  )}
+                  {tiktokUrl && (
+                    <a
+                      href={tiktokUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="TikTok"
+                      className="h-9 px-3 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center text-xs font-semibold text-slate-200 hover:text-white hover:bg-white/20 transition-colors"
+                    >
+                      TikTok
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* 5 Structured Navigation Sections (Collapsible on Mobile) */}
-        <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 divide-y divide-white/10 md:divide-y-0 md:gap-x-6 md:gap-y-8 border-t border-white/10 md:border-t-0">
+        {/* 4 Structured Navigation Sections (Collapsible Accordions on Mobile) */}
+        <div className="lg:col-span-7 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 divide-y divide-white/10 md:divide-y-0 md:gap-x-6 md:gap-y-8 border-t border-white/10 md:border-t-0">
           {footerSections.map((section) => {
             const isOpen = openSectionId === section.id;
             return (
@@ -328,28 +405,28 @@ export const Footer: React.FC = () => {
                   type="button"
                   onClick={() => setOpenSectionId(isOpen ? null : section.id)}
                   aria-expanded={isOpen}
-                  className="w-full flex items-center justify-between md:pointer-events-none text-left cursor-pointer md:cursor-default md:mb-3.5"
+                  className="w-full flex items-center justify-between md:pointer-events-none text-left cursor-pointer md:cursor-default md:mb-4"
                 >
-                  <h4 className="font-display font-semibold text-white text-xs tracking-wider uppercase">
-                    {section.title}
+                  <h4 className="font-display font-semibold text-white text-xs tracking-wider uppercase flex-1 min-w-0">
+                    <SafeStyledHtml html={section.title} />
                   </h4>
                   <ChevronDown
-                    className={`w-4 h-4 text-slate-400 transition-transform md:hidden shrink-0 ${
+                    className={`w-4 h-4 text-slate-300 transition-transform md:hidden shrink-0 ${
                       isOpen ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
                 <ul
-                  className={`space-y-2.5 text-sm text-slate-300 mt-3 md:mt-0 ${
+                  className={`space-y-2.5 text-sm text-slate-200 mt-3 md:mt-0 ${
                     isOpen ? 'block' : 'hidden md:block'
                   }`}
                 >
                   {section.links.map((link) => (
-                    <li key={link.label}>
+                    <li key={link.id}>
                       <button
                         type="button"
-                        onClick={link.onClick}
-                        className="hover:text-white transition-colors cursor-pointer text-left leading-snug"
+                        onClick={() => handleLinkClick(link.href)}
+                        className="hover:text-white hover:underline underline-offset-2 transition-colors cursor-pointer text-left leading-snug"
                       >
                         {link.label}
                       </button>
@@ -363,91 +440,90 @@ export const Footer: React.FC = () => {
       </div>
 
       {/* Newsletter & Supported Payment Methods Row */}
-      <div className="border-t border-white/10">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start lg:items-center">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-            <div className="sm:min-w-[190px]">
-              <h4 className="font-display font-semibold text-white text-sm">{t.stayUpdated}</h4>
-              <p className="text-xs text-slate-400 mt-0.5">{t.stayUpdatedDesc}</p>
-            </div>
-            <form onSubmit={handleSubscribe} className="flex gap-2 flex-1 max-w-md w-full">
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={t.enterEmail}
-                className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-white/10 border border-white/20 text-sm text-white placeholder:text-slate-400 outline-none focus:border-blue-400"
-              />
-              <button
-                type="submit"
-                disabled={submitting}
-                className="h-10 px-4 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
-              >
-                <Mail className="w-4 h-4" />
-                {t.join}
-              </button>
-            </form>
-          </div>
-
-          {supportedPaymentMethods.length > 0 && (
-            <div className="lg:text-right space-y-2">
-              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                <CreditCard className="w-3.5 h-3.5 text-blue-400" />
-                <span>{ap.supportedPaymentMethods}</span>
-              </div>
-              <div className="flex flex-wrap items-center lg:justify-end gap-2">
-                {supportedPaymentMethods.map((method) => (
-                  <span
-                    key={method.id}
-                    className="inline-flex items-center px-2.5 py-1 rounded-md bg-white/10 border border-white/15 text-[11px] font-medium text-slate-200"
+      {(footerSettings.showNewsletter || hasVisiblePaymentLogos) && (
+        <div className="border-t border-white/10">
+          <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start lg:items-center">
+            {footerSettings.showNewsletter ? (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="sm:min-w-[190px]">
+                  <SafeStyledHtml
+                    as="h4"
+                    html={footerSettings.newsletterHeading}
+                    fallback={t.stayUpdated}
+                    className="font-display font-semibold text-white text-sm"
+                  />
+                  <SafeStyledHtml
+                    as="p"
+                    html={footerSettings.newsletterDescription}
+                    fallback={t.stayUpdatedDesc}
+                    className="text-xs text-slate-300 mt-0.5"
+                  />
+                </div>
+                <form onSubmit={handleSubscribe} className="flex gap-2 flex-1 max-w-md w-full">
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={t.enterEmail}
+                    className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-white/10 border border-white/20 text-sm text-white placeholder:text-slate-300 outline-none focus:border-blue-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="h-10 px-4 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
                   >
-                    {method.shortLabel}
-                  </span>
-                ))}
+                    <Mail className="w-4 h-4" />
+                    {t.join}
+                  </button>
+                </form>
               </div>
-            </div>
-          )}
-        </div>
-      </div>
+            ) : (
+              <div />
+            )}
 
-      {/* Bottom Copyright, System Logs & Back to Top Bar */}
+            {hasVisiblePaymentLogos && (
+              <div className="min-w-0 w-full lg:text-right space-y-2.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                  <CreditCard className="w-3.5 h-3.5 text-blue-400" />
+                  <span>{ap.supportedPaymentMethods}</span>
+                </div>
+                <SupportedPaymentsMarquee visibility={footerSettings.paymentLogos} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Copyright & Back to Top Bar */}
       <div className="border-t border-white/10">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-300">
           <div className="flex flex-col sm:flex-row items-center gap-2 text-center sm:text-left">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
-              {config.footer.copyrightText ||
-                `© ${new Date().getFullYear()} ABBASIHUB (abbasihub.pk). All rights reserved.`}
+              <SafeStyledHtml
+                html={footerSettings.copyrightText}
+                fallback={`© ${new Date().getFullYear()} ABBASIHUB (abbasihub.pk). All rights reserved.`}
+              />
             </span>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3">
             <span className="hidden sm:inline">{t.tagline}</span>
-            {!firebaseUser && (
+            {footerSettings.showBackToTopButton && (
               <>
-                <span aria-hidden="true" className="text-slate-600 hidden sm:inline">
+                <span aria-hidden="true" className="text-slate-500 hidden sm:inline">
                   ·
                 </span>
                 <button
                   type="button"
-                  onClick={() => navigate('admin-dashboard')}
-                  className="text-[11px] text-slate-500 opacity-75 hover:opacity-100 transition-opacity cursor-pointer font-normal bg-transparent border-0 p-0"
+                  onClick={handleBackToTop}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-slate-100 hover:text-white hover:bg-white/20 text-xs font-medium transition-colors cursor-pointer"
                 >
-                  System Logs
+                  <ArrowUp className="w-3.5 h-3.5" />
+                  {ap.backToTop}
                 </button>
               </>
             )}
-            <span aria-hidden="true" className="text-slate-600">
-              ·
-            </span>
-            <button
-              type="button"
-              onClick={handleBackToTop}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-slate-200 hover:text-white hover:bg-white/20 text-xs font-medium transition-colors cursor-pointer"
-            >
-              <ArrowUp className="w-3.5 h-3.5" />
-              {ap.backToTop}
-            </button>
           </div>
         </div>
       </div>

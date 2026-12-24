@@ -166,16 +166,26 @@ export async function resetAllMarketplaceData(): Promise<MarketplaceResetReport>
     skippedCollections.push('users');
   }
 
-  // Force demoMode OFF globally in Firestore config/marketplace
+  // Force demoMode OFF globally in Firestore config/marketplace and settings/websiteSettings
   try {
-    await setDoc(
-      doc(db, 'config', 'marketplace'),
-      {
-        demoMode: false,
-        updatedAt: now,
-      },
-      { merge: true },
-    );
+    await Promise.allSettled([
+      setDoc(
+        doc(db, 'config', 'marketplace'),
+        {
+          demoMode: false,
+          updatedAt: now,
+        },
+        { merge: true },
+      ),
+      setDoc(
+        doc(db, 'settings', 'websiteSettings'),
+        {
+          demoMode: false,
+          updatedAt: now,
+        },
+        { merge: true },
+      ),
+    ]);
   } catch {
     // ignore
   }

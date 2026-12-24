@@ -72,7 +72,6 @@ export const HomePage: React.FC = () => {
     mySellerStore,
     darkMode,
     toggleDarkMode,
-    hasSellerRole,
     t,
     translateCat,
   } = useMarketplace();
@@ -92,11 +91,7 @@ export const HomePage: React.FC = () => {
       });
   }, [config.categories, marketplaceCategories]);
 
-  const products = useMemo(() => {
-    return marketplaceProducts.filter(
-      (p) => !p.isSample && !String(p.ownerId || '').startsWith('system-seller-'),
-    );
-  }, [marketplaceProducts]);
+  const products = marketplaceProducts;
 
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
   const [showAllCats, setShowAllCats] = useState(false);
@@ -302,7 +297,7 @@ export const HomePage: React.FC = () => {
               >
                 <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#0B5ED7] flex items-center justify-center overflow-hidden">
                   {cat.imageUrl ? (
-                    <img src={cat.imageUrl} alt={cat.name} className="w-full h-full object-cover" />
+                    <img src={cat.imageUrl} alt={cat.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                   ) : (
                     <Icon className="w-5 h-5" />
                   )}
@@ -408,48 +403,10 @@ export const HomePage: React.FC = () => {
         </section>
       )}
 
-      {/* 10. Approved Seller Quick Banner (HIDDEN for non-sellers & pending sellers) */}
-      {hasSellerRole && (
-        <section className="rounded-2xl bg-gradient-to-br from-[#ECFDF5] via-[#D1FAE5] to-[#A7F3D0] dark:from-slate-900 dark:via-slate-800 dark:to-slate-900 border border-emerald-200 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-4">
-            <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <Store className="w-6 h-6" />
-            </div>
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.2 }}
-              transition={{ duration: 0.68, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <h2 className="font-display font-extrabold text-xl leading-tight text-slate-900 mb-1">
-                Manage Your Seller Store
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed max-w-2xl">
-                Switch to Seller Mode to add products, process seller orders, and withdraw from your Seller Wallet.
-              </p>
-            </motion.div>
-          </div>
-          <button
-            onClick={() => navigate('seller-dashboard')}
-            className="w-full md:w-auto px-6 h-10 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-          >
-            Open Seller Mode <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </section>
-      )}
-
       {/* 11. Verified Seller Storefronts */}
       <section>
         <div className="flex items-center justify-between mb-4 gap-2">
           <motion.h2 {...revealHeadingProps} className="font-display font-bold text-base sm:text-lg text-slate-900 truncate">{t.verifiedStorefronts}</motion.h2>
-          {hasSellerRole && (
-            <button
-              onClick={() => navigate('seller-dashboard')}
-              className="text-xs font-semibold text-[#0B5ED7] hover:underline cursor-pointer shrink-0"
-            >
-              Seller Dashboard
-            </button>
-          )}
         </div>
         {sellers.length === 0 ? (
           <div className="bg-white rounded-xl border border-slate-200/80 p-6 text-center text-xs text-slate-500">
@@ -468,6 +425,8 @@ export const HomePage: React.FC = () => {
                     <img
                       src={seller.banner}
                       alt={`${seller.storeName} banner`}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   )}
@@ -479,6 +438,8 @@ export const HomePage: React.FC = () => {
                         <img
                           src={seller.logo}
                           alt={seller.storeName || 'Store'}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -539,6 +500,8 @@ export const HomePage: React.FC = () => {
               <img
                 src={config.about.image}
                 alt={config.about.title}
+                loading="lazy"
+                decoding="async"
                 className="w-full h-full object-cover"
               />
             </div>
@@ -561,6 +524,8 @@ export const HomePage: React.FC = () => {
                     <img
                       src={item.photo}
                       alt={item.name}
+                      loading="lazy"
+                      decoding="async"
                       className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200"
                     />
                   ) : (

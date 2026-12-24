@@ -28,6 +28,7 @@ export interface VerifiedAdminContext {
   uid: string;
   email: string;
   role: AdminRoleKey;
+  permissions?: string[];
   via: 'custom_claim' | 'admins_collection';
 }
 
@@ -44,20 +45,31 @@ export function requireAuth(request: CallableRequest<unknown>): { uid: string; e
 /**
  * Verifies administrator privileges using ONLY trusted sources:
  *   1. Firebase Authentication custom claims (`super_admin: true` or `admin: true`)
- *   2. Explicitly managed `/admins/{uid}` record with `active === true` and valid role
+ *      unless explicitly deactivated in `/admins/{uid}` (`active === false`).
+ *   2. Explicitly managed `/admins/{uid}` record with `active === true` and valid role.
  *
  * NEVER trusts `users/{uid}.role` or unverified email strings.
  */
 export async function requireAdmin(
   request: CallableRequest<unknown>,
   allowedRoles?: AdminRoleKey[],
+  requiredMenu?: string,
 ): Promise<VerifiedAdminContext> {
   const { uid, email } = requireAuth(request);
   const token = request.auth?.token || {};
+  const adminSnap = await adminDb.doc(`admins/${uid}`).get();
+  const adminDoc = adminSnap.exists ? adminSnap.data() || {} : null;
+
+  if (adminDoc && adminDoc.active === false) {
+    throw new HttpsError('permission-denied', 'Your administrator account is inactive.');
+  }
+
+  const docPermissions = Array.isArray(adminDoc?.permissions)
+    ? adminDoc.permissions.filter((p): p is string => typeof p === 'string')
+    : undefined;
 
   if (token.super_admin === true) {
-    const role: AdminRoleKey = 'super_admin';
-    return { uid, email, role, via: 'custom_claim' };
+    return { uid, email, role: 'super_admin', permissions: docPermissions, via: 'custom_claim' };
   }
 
   if (token.admin === true) {
@@ -65,28 +77,36 @@ export async function requireAdmin(
       typeof token.adminRole === 'string' && VALID_ADMIN_ROLES.includes(token.adminRole as AdminRoleKey)
         ? (token.adminRole as AdminRoleKey)
         : 'operations_admin';
-    if (!allowedRoles || allowedRoles.includes(claimRole) || claimRole === 'super_admin') {
-      return { uid, email, role: claimRole, via: 'custom_claim' };
+    if (claimRole === 'super_admin') {
+      return { uid, email, role: 'super_admin', permissions: docPermissions, via: 'custom_claim' };
+    }
+    const roleAllowed = !allowedRoles || allowedRoles.includes(claimRole);
+    const menuAllowed = Boolean(requiredMenu && docPermissions && docPermissions.includes(requiredMenu));
+    if (roleAllowed || menuAllowed) {
+      return { uid, email, role: claimRole, permissions: docPermissions, via: 'custom_claim' };
     }
     throw new HttpsError('permission-denied', `Role "${claimRole}" is not authorized for this action.`);
   }
 
-  const adminSnap = await adminDb.doc(`admins/${uid}`).get();
-  if (!adminSnap.exists) {
+  if (!adminDoc) {
     throw new HttpsError('permission-denied', 'Administrator privileges are required.');
   }
-  const data = adminSnap.data() || {};
-  if (data.active !== true) {
+  if (adminDoc.active !== true) {
     throw new HttpsError('permission-denied', 'Your administrator account is inactive.');
   }
-  const docRole = typeof data.role === 'string' ? (data.role as AdminRoleKey) : 'operations_admin';
+  const docRole = typeof adminDoc.role === 'string' ? (adminDoc.role as AdminRoleKey) : 'operations_admin';
   if (!VALID_ADMIN_ROLES.includes(docRole)) {
     throw new HttpsError('permission-denied', 'Invalid administrator role configuration.');
   }
-  if (allowedRoles && docRole !== 'super_admin' && !allowedRoles.includes(docRole)) {
+  if (docRole === 'super_admin') {
+    return { uid, email, role: 'super_admin', permissions: docPermissions, via: 'admins_collection' };
+  }
+  const roleAllowed = !allowedRoles || allowedRoles.includes(docRole);
+  const menuAllowed = Boolean(requiredMenu && docPermissions && docPermissions.includes(requiredMenu));
+  if (!roleAllowed && !menuAllowed) {
     throw new HttpsError('permission-denied', `Role "${docRole}" is not authorized for this action.`);
   }
-  return { uid, email, role: docRole, via: 'admins_collection' };
+  return { uid, email, role: docRole, permissions: docPermissions, via: 'admins_collection' };
 }
 
 export async function requireSuperAdmin(

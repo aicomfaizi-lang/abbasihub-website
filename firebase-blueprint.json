@@ -144,8 +144,8 @@
         "city": { "type": "string", "maxLength": 80 },
         "country": { "type": "string", "maxLength": 60 },
         "postalCode": { "type": "string", "maxLength": 20 },
-        "paymentMethod": { "type": "string", "enum": ["cod", "jazzcash", "easypaisa", "card", "bank", "raast", "paypal", "apple_pay", "google_pay"] },
-        "paymentStatus": { "type": "string", "enum": ["pending_verification", "cod_pending", "paid", "failed", "refunded"] },
+        "paymentMethod": { "type": "string", "enum": ["cod", "buyer_wallet", "jazzcash", "easypaisa", "card", "bank", "raast", "paypal", "apple_pay", "google_pay"] },
+        "paymentStatus": { "type": "string", "enum": ["payment_pending", "payment_rejected", "pending_verification", "cod_pending", "paid", "failed", "refunded"] },
         "orderStatus": { "type": "string", "enum": ["pending", "placed", "confirmed", "packed", "shipped", "out_for_delivery", "delivered", "cancelled", "refund_requested", "refunded"] },
         "easyReturn": { "type": "boolean" },
         "collectedByAdmin": { "type": "boolean" },
@@ -176,7 +176,7 @@
         "commissionRate": { "type": "number" },
         "commissionAmount": { "type": "number" },
         "sellerNetAmount": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["cod", "jazzcash", "easypaisa", "card", "bank", "raast", "paypal", "apple_pay", "google_pay"] },
+        "paymentMethod": { "type": "string", "enum": ["cod", "buyer_wallet", "jazzcash", "easypaisa", "card", "bank", "raast", "paypal", "apple_pay", "google_pay"] },
         "collectedByAdmin": { "type": "boolean" },
         "fulfillmentStatus": { "type": "string", "enum": ["pending", "placed", "confirmed", "packed", "shipped", "out_for_delivery", "delivered", "cancelled", "return_requested", "refunded"] },
         "courierName": { "type": "string", "maxLength": 80 },
@@ -200,6 +200,8 @@
         "rating": { "type": "number" },
         "comment": { "type": "string", "maxLength": 1000 },
         "verifiedPurchase": { "type": "boolean" },
+        "sellerReply": { "type": "string", "maxLength": 600 },
+        "sellerRepliedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "productId", "buyerId", "buyerName", "rating", "comment", "createdAt"]
@@ -239,9 +241,10 @@
         "sellerOrderId": { "type": "string", "maxLength": 128 },
         "buyerId": { "type": "string", "maxLength": 128 },
         "sellerId": { "type": "string", "maxLength": 128 },
+        "sellerOwnerId": { "type": "string", "maxLength": 128 },
         "type": { "type": "string", "enum": ["return", "refund", "complaint"] },
         "reason": { "type": "string", "maxLength": 1000 },
-        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "rejected"] },
+        "status": { "type": "string", "enum": ["open", "investigating", "resolved", "rejected", "escalated"] },
         "resolutionNote": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -294,6 +297,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["defaultCommissionRate", "freeShippingThreshold", "whatsappOrderNumber"]
+    },
+    "WebsiteSettings": {
+      "title": "Website Settings",
+      "description": "Global website settings stored in settings/websiteSettings including the Demo Mode switch.",
+      "type": "object",
+      "properties": {
+        "demoMode": { "type": "boolean" },
+        "demoCatalogSeeded": { "type": "boolean" },
+        "demoSeededAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["demoMode"]
     },
     "AdminPaymentSecrets": {
       "title": "Admin Payment Gateway Secrets",
@@ -503,6 +519,50 @@
     "/config/imageHostSettings": {
       "schema": { "type": "object" },
       "description": "Public non-secret external image host preference (provider name, optional public Cloudinary cloud name and unsigned upload preset)."
+    },
+    "/wallet_topups/{topupId}": {
+      "schema": { "type": "object" },
+      "description": "Manual Buyer Wallet top-up requests (Easypaisa/JazzCash/Bank) with TID and screenshot proof."
+    },
+    "/wallet_withdrawals/{withdrawId}": {
+      "schema": { "type": "object" },
+      "description": "Manual withdrawal requests queued for Super Admin / Finance verification."
+    },
+    "/wallet_transactions/{txId}": {
+      "schema": { "type": "object" },
+      "description": "Unified dual-wallet ledger (buyer topups/order payments/refunds and seller earnings/payouts)."
+    },
+    "/walletTopupTxLocks/{txLockId}": {
+      "schema": { "type": "object" },
+      "description": "Server-only uniqueness locks keyed by {method}_{normalizedTid} preventing duplicate top-up TID submissions."
+    },
+    "/paymentTransactions/{txId}": {
+      "schema": { "type": "object" },
+      "description": "Canonical payment transaction ledger covering COD, JazzCash, Easypaisa, Bank Transfer, and Buyer Wallet lifecycle states (initiated, cod_pending, pending_verification, paid, failed, refunded)."
+    },
+    "/paymentCallbackLocks/{lockId}": {
+      "schema": { "type": "object" },
+      "description": "Server-only duplicate callback protection locks keyed by {provider}_{transactionRef}_{responseCode}."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/WebsiteSettings" },
+      "description": "Public-readable website settings document (`websiteSettings`) storing demoMode boolean flag."
+    },
+    "/demoSellers/{sellerId}": {
+      "schema": { "$ref": "#/entities/Seller" },
+      "description": "Isolated demo seller stores shown only when Demo Mode is ON."
+    },
+    "/demoProducts/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Isolated demo product listings shown alongside real products only when Demo Mode is ON."
+    },
+    "/demoReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Isolated demo product reviews shown only when Demo Mode is ON."
+    },
+    "/demoOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Isolated display-only demo orders never mixed with real orders."
     }
   }
 }

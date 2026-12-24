@@ -12,11 +12,23 @@ service firebase.storage {
 
     function isAdminEmail() {
       return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
         && request.auth.token.email != null
         && request.auth.token.email.lower() in [
           'aicomfaizi@gmail.com',
           'faiziabbas51214@gmail.com'
         ];
+    }
+
+    function hasAdminClaim() {
+      return isSignedIn() && (
+        request.auth.token.get('super_admin', false) == true ||
+        request.auth.token.get('admin', false) == true
+      );
+    }
+
+    function isAdminStorage() {
+      return hasAdminClaim() || isAdminEmail();
     }
 
     function isValidProofImage() {
@@ -29,13 +41,31 @@ service firebase.storage {
     // Public branding assets (admin upload only)
     match /branding/{fileName} {
       allow read: if true;
-      allow create, update: if isAdminEmail() && isValidProofImage();
-      allow delete: if isAdminEmail();
+      allow create, update: if isAdminStorage() && isValidProofImage();
+      allow delete: if isAdminStorage();
+    }
+
+    // Public product images (owner seller or admin upload only)
+    match /products/{sellerUid}/{productId}/{fileName} {
+      allow read: if true;
+      allow create, update: if isSignedIn()
+        && (request.auth.uid == sellerUid || isAdminStorage())
+        && isValidProofImage();
+      allow delete: if isSignedIn() && (request.auth.uid == sellerUid || isAdminStorage());
+    }
+
+    // Public seller storefront logos/banners (owner seller or admin upload only)
+    match /sellers/{sellerUid}/{fileName} {
+      allow read: if true;
+      allow create, update: if isSignedIn()
+        && (request.auth.uid == sellerUid || isAdminStorage())
+        && isValidProofImage();
+      allow delete: if isSignedIn() && (request.auth.uid == sellerUid || isAdminStorage());
     }
 
     // Private Sponsored Campaign Payment Proofs (seller upload, owner + admin read only)
     match /sponsoredProofs/{sellerUid}/{campaignId}/{fileName} {
-      allow read: if isSignedIn() && (request.auth.uid == sellerUid || isAdminEmail());
+      allow read: if isSignedIn() && (request.auth.uid == sellerUid || isAdminStorage());
       allow create: if isSignedIn()
         && request.auth.uid == sellerUid
         && isValidProofImage();

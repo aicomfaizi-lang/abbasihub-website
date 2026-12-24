@@ -75,6 +75,9 @@ export const AdminDashboardOverview: React.FC<{
   sellerOrders,
   payouts,
   disputes,
+  demoMode,
+  togglingDemoMode,
+  onToggleDemoMode,
   onGoToTab,
   onRefreshAll,
   loading,
@@ -327,8 +330,12 @@ export const AdminDashboardOverview: React.FC<{
         </button>
       </div>
 
-      {/* Live Firestore Data Mode Status */}
-      <WebsiteControlsCard />
+      {/* Website Settings: Demo Mode Switch */}
+      <WebsiteControlsCard
+        demoMode={demoMode}
+        togglingDemoMode={togglingDemoMode}
+        onToggleDemoMode={onToggleDemoMode}
+      />
 
       {/* Pending Approvals Alert Strip */}
       {(stats.pendingSellerReqs > 0 || stats.pendingProducts > 0 || stats.openDisputes > 0) && (

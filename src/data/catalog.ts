@@ -1,5 +1,4 @@
 import { Category, CurrencyCode, Product, SellerStore } from '../types/marketplace';
-import { WHATSAPP_INTL_NUMBER } from '../lib/firebase';
 import { CURRENCIES } from './localization';
 import { formatMoney } from '../lib/currency';
 
@@ -14,10 +13,6 @@ export function formatPrice(amountPKR: number, currency: CurrencyCode = 'PKR'): 
 export function discountPercent(price: number, previousPrice?: number): number {
   if (!previousPrice || previousPrice <= price) return 0;
   return Math.round(((previousPrice - price) / previousPrice) * 100);
-}
-
-export function buildWhatsAppOrderUrl(message: string): string {
-  return `https://wa.me/${WHATSAPP_INTL_NUMBER}?text=${encodeURIComponent(message)}`;
 }
 
 export const INITIAL_CATEGORIES: Category[] = [

@@ -10,6 +10,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -34,7 +35,9 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { auth, db } from '../lib/firebase';
+import { auth, db, isSuperAdminEmail } from '../lib/firebase';
+import { notifyAdminNewSellerRequest } from '../lib/sellerNotifications';
+import { resolvePrimaryRole } from '../lib/roleRouting';
 import { cleanPlainString, compressImageToDataUrl } from '../lib/imageCompress';
 import {
   TOP_30_COUNTRIES,
@@ -42,7 +45,7 @@ import {
   getCitiesForCountryAndProvince,
   getProvincesForCountry,
 } from '../data/worldLocations';
-import { SellerRequest, SellerStore } from '../types/marketplace';
+import { SellerRequest, SellerStore, UserProfile } from '../types/marketplace';
 
 type AuthTab = 'signup' | 'signin';
 
@@ -142,7 +145,7 @@ export const SellerOnboardingPage: React.FC = () => {
     categories,
     loginWithGoogle,
     logout,
-    requestRoleRedirectOnNextLogin,
+    switchMode,
     updateSellerLocal,
     navigate,
     showToast,
@@ -269,8 +272,7 @@ export const SellerOnboardingPage: React.FC = () => {
         uid: cred.user.uid,
         displayName: signUpUsername.trim().slice(0, 120),
         email: signUpEmail.trim().toLowerCase().slice(0, 180),
-        role: 'buyer',
-        roles: ['buyer'],
+        role: 'seller',
         isSeller: false,
         sellerStatus: 'none',
         pendingSeller: false,
@@ -280,15 +282,21 @@ export const SellerOnboardingPage: React.FC = () => {
         createdAt: now,
         updatedAt: now,
       });
-      // Sign out immediately so seller must sign in before seeing the form
+      await notifyAdminNewSellerRequest({
+        uid: cred.user.uid,
+        sellerName: signUpUsername.trim(),
+        sellerEmail: signUpEmail.trim().toLowerCase(),
+        source: 'onboarding_signup',
+      });
+      // Sign out immediately so seller signs in cleanly into the application form
       await signOut(auth);
       setSignInEmail(signUpEmail.trim());
       setSignInPass('');
       setSignUpPass('');
       setSignUpConfirm('');
       setAuthTab('signin');
-      setAuthSuccess('Account Created, Please Sign In');
-      showToast('Account Created, Please Sign In', 'success');
+      setAuthSuccess('Seller Account Created, Please Sign In');
+      showToast('Seller Account Created, Please Sign In', 'success');
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/email-already-in-use') {
@@ -317,9 +325,35 @@ export const SellerOnboardingPage: React.FC = () => {
       return;
     }
     setAuthLoading(true);
-    requestRoleRedirectOnNextLogin();
     try {
-      await signInWithEmailAndPassword(auth, identifier, signInPass);
+      const cred = await signInWithEmailAndPassword(auth, identifier, signInPass);
+      const user = cred.user;
+      const [tokenResult, uSnap, aSnap] = await Promise.all([
+        user.getIdTokenResult().catch(() => null),
+        getDoc(doc(db, 'users', user.uid)).catch(() => null),
+        getDoc(doc(db, 'admins', user.uid)).catch(() => null),
+      ]);
+      const prof = uSnap && uSnap.exists() ? (uSnap.data() as UserProfile) : null;
+      const aData = aSnap && aSnap.exists() ? (aSnap.data() as { active?: boolean }) : null;
+      const primary = resolvePrimaryRole({
+        hasSuperAdminClaim: tokenResult?.claims?.super_admin === true,
+        hasAdminClaim: tokenResult?.claims?.admin === true,
+        isAdminDoc: Boolean(aData && aData.active !== false),
+        isKnownSuperAdminEmail: isSuperAdminEmail(user.email),
+        profileRole: prof?.role || null,
+        profileRoles: prof?.roles || null,
+        isSeller: prof?.isSeller,
+        sellerStatus: prof?.sellerStatus,
+        pendingSeller: prof?.pendingSeller,
+      });
+      if (primary === 'buyer') {
+        await signOut(auth);
+        const msg =
+          'This email is registered as a Buyer. Use Buyer Login or use a different email for Seller.';
+        setAuthError(msg);
+        showToast(msg, 'error');
+        return;
+      }
       showToast('Signed in successfully!', 'success');
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
@@ -336,7 +370,7 @@ export const SellerOnboardingPage: React.FC = () => {
   const handleOptionalGoogle = async () => {
     setGoogleWarning('');
     try {
-      await loginWithGoogle();
+      await loginWithGoogle('seller', authTab === 'signup' ? 'signup' : 'login');
     } catch {
       setGoogleWarning('Google sign-in is unavailable right now. Please use Email & Password above.');
     }
@@ -491,9 +525,9 @@ export const SellerOnboardingPage: React.FC = () => {
       };
 
       await setDoc(doc(db, 'seller_requests', reqId), requestDoc);
-      // Mark user as pending_seller (keeps Buyer shopping & Buyer Wallet active; hides Seller Mode until approved)
+      // Keep strict single role 'seller' while Admin reviews verification details
       await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        role: 'pending_seller',
+        role: 'seller',
         pendingSeller: true,
         isSeller: false,
         sellerStatus: 'pending',
@@ -501,6 +535,14 @@ export const SellerOnboardingPage: React.FC = () => {
       }).catch(() => {});
       // Also write pending storefront doc cleanly if allowed
       await setDoc(doc(db, 'sellers', sellerId), publicStore).catch(() => {});
+
+      void notifyAdminNewSellerRequest({
+        uid: firebaseUser.uid,
+        sellerName: cleanPlainString(fullName) || userProfile?.displayName || firebaseUser.displayName || cleanPlainString(storeName),
+        sellerEmail: firebaseUser.email || '',
+        storeName: cleanPlainString(storeName),
+        source: 'seller_application',
+      });
 
       updateSellerLocal(publicStore);
       setExistingRequest(requestDoc);
@@ -848,26 +890,19 @@ export const SellerOnboardingPage: React.FC = () => {
             </div>
           )}
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            {status === 'approved' ? (
+            {status === 'approved' && (
               <button
-                onClick={() => navigate('seller-dashboard')}
-                className="h-10 px-5 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold cursor-pointer"
+                onClick={() => switchMode('seller')}
+                className="h-10 px-5 rounded-lg bg-[#0B1F3A] hover:bg-[#102D55] text-white text-sm font-semibold cursor-pointer"
               >
-                Open Seller Mode
-              </button>
-            ) : (
-              <button
-                onClick={() => navigate('home')}
-                className="h-10 px-5 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold cursor-pointer"
-              >
-                Continue Shopping (Buyer Mode)
+                Open Seller Dashboard
               </button>
             )}
             <button
-              onClick={() => void logout()}
-              className="h-10 px-5 rounded-lg border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+              onClick={() => switchMode('buyer')}
+              className="h-10 px-5 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold cursor-pointer"
             >
-              Logout
+              Switch to Buyer Mode
             </button>
             {status === 'rejected' && (
               <button
@@ -902,19 +937,17 @@ export const SellerOnboardingPage: React.FC = () => {
                   setConfirmedAccount(true);
                   showToast('Old rejected application cleared. Please submit a fresh application.', 'info');
                 }}
-                className="h-10 px-6 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold cursor-pointer"
+                className="h-10 px-6 rounded-lg bg-[#0B1F3A] hover:bg-[#102D55] text-white text-sm font-semibold cursor-pointer"
               >
                 Re-Apply as Seller
               </button>
             )}
-            {status === 'approved' && (
-              <button
-                onClick={() => navigate('seller-dashboard')}
-                className="h-10 px-6 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] cursor-pointer"
-              >
-                Open Seller Dashboard
-              </button>
-            )}
+            <button
+              onClick={() => void logout()}
+              className="h-10 px-5 rounded-lg border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              Logout
+            </button>
           </div>
         </div>
       </div>
@@ -958,6 +991,13 @@ export const SellerOnboardingPage: React.FC = () => {
               className="w-full h-11 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold cursor-pointer"
             >
               Continue as {firebaseUser.email}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('buyer')}
+              className="w-full h-10 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-[#0B5ED7] text-xs font-semibold cursor-pointer"
+            >
+              Back to Buyer Mode
             </button>
             <button
               type="button"

@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   query,
@@ -12,6 +13,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   Activity,
@@ -33,6 +35,7 @@ import {
   History,
   Image as ImageIcon,
   LayoutDashboard,
+  Lock,
   LogOut,
   Megaphone,
   Menu,
@@ -80,10 +83,17 @@ import {
 import { COURIER_PARTNERS, formatPrice } from '../data/catalog';
 import { exportToCsv } from '../lib/adminPermissions';
 import { getOrderStatusLabel } from '../lib/orderTracking';
+import { getEffectivePaymentStatus, getOrderPaymentStatusBadge } from '../lib/manualPayments';
+import {
+  FBA_DISABLED_MESSAGE,
+  getFulfillmentBadgeMeta,
+  resolveEffectiveFulfillmentMode,
+} from '../lib/fulfillment';
 import {
   AppNotification,
   ChatThread,
   Coupon,
+  FulfillmentMode,
   ManualWalletTransaction,
   PayoutRequest,
   Product,
@@ -96,6 +106,8 @@ import {
 } from '../types/marketplace';
 import { SellerChatBox } from '../components/SellerChatBox';
 import { SellerSponsoredPanel } from '../components/SellerSponsoredPanel';
+import { ModeSwitcherToggle } from '../components/ModeSwitcherToggle';
+import { LoginDropdown } from '../components/LoginDropdown';
 import { getSellerHeldBalance, getSellerWalletBalance } from '../lib/walletBalances';
 import {
   DateFilterPreset,
@@ -148,23 +160,22 @@ export const SellerDashboardPage: React.FC = () => {
     darkMode,
     toggleDarkMode,
     logout,
+    switchMode,
     showToast,
     hasSellerRole,
-    isDualRole,
-    switchMode,
+    demoMode,
+    fbaEnabled,
+    sellerActiveTab: tab,
+    setSellerActiveTab: setTab,
   } = useMarketplace();
 
-  const [tab, setTab] = useState<SellerTab>('overview');
   const [sellerDrawerOpen, setSellerDrawerOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    business: true,
-    products: true,
-    orders: false,
     finance: false,
     marketing: false,
     customers: false,
-    settings: false,
+    support: false,
   });
   const [drawerStoreMenuOpen, setDrawerStoreMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -211,6 +222,7 @@ export const SellerDashboardPage: React.FC = () => {
   const [trackingCustomCourier, setTrackingCustomCourier] = useState('');
   const [trackingNumberInput, setTrackingNumberInput] = useState('');
   const [updatingTracking, setUpdatingTracking] = useState(false);
+  const [markingPaidOrderId, setMarkingPaidOrderId] = useState<string | null>(null);
 
   const [productSearch, setProductSearch] = useState('');
   const [productStockFilter, setProductStockFilter] = useState<ProductStockFilter>('all');
@@ -229,6 +241,8 @@ export const SellerDashboardPage: React.FC = () => {
   const [stock, setStock] = useState('10');
   const [shippingFee, setShippingFee] = useState('250');
   const [deliveryEstimate, setDeliveryEstimate] = useState('2-4 business days');
+  const [fulfillmentMode, setFulfillmentMode] = useState<FulfillmentMode>('FBM');
+  const [fbaLockNotice, setFbaLockNotice] = useState(false);
   const [variants, setVariants] = useState<string[]>([]);
   const [variantInput, setVariantInput] = useState('');
   const [specifications, setSpecifications] = useState<ProductSpec[]>([]);
@@ -256,7 +270,6 @@ export const SellerDashboardPage: React.FC = () => {
   // Store Settings Form
   const [settingStoreName, setSettingStoreName] = useState('');
   const [settingTagline, setSettingTagline] = useState('');
-  const [settingWhatsApp, setSettingWhatsApp] = useState('');
   const [settingLogoUrl, setSettingLogoUrl] = useState('');
   const [settingBannerUrl, setSettingBannerUrl] = useState('');
   const [settingDescription, setSettingDescription] = useState('');
@@ -352,7 +365,6 @@ export const SellerDashboardPage: React.FC = () => {
         setSellerRequest(reqData);
         setSettingStoreName((prev) => prev || reqData.store?.storeName || '');
         setSettingTagline((prev) => prev || reqData.store?.tagline || '');
-        setSettingWhatsApp((prev) => prev || reqData.store?.whatsappNumber || '');
         setSettingLogoUrl((prev) => prev || reqData.store?.logo || reqData.store?.logoUrl || '');
         setSettingBannerUrl((prev) => prev || reqData.store?.banner || reqData.store?.bannerUrl || '');
         setSettingDescription((prev) => prev || reqData.store?.description || '');
@@ -545,7 +557,6 @@ export const SellerDashboardPage: React.FC = () => {
     if (mySellerStore) {
       setSettingStoreName((prev) => prev || mySellerStore.storeName || '');
       setSettingTagline((prev) => prev || mySellerStore.tagline || '');
-      setSettingWhatsApp((prev) => prev || mySellerStore.whatsappNumber || '');
       setSettingLogoUrl((prev) => prev || mySellerStore.logo || '');
       setSettingBannerUrl((prev) => prev || mySellerStore.banner || '');
       setSettingDescription((prev) => prev || mySellerStore.description || '');
@@ -694,13 +705,32 @@ export const SellerDashboardPage: React.FC = () => {
     [sellerOrders, sellerReviews, mySellerStore],
   );
 
-  const handleBuyerModeClick = () => {
-    if (isDualRole) {
-      switchMode('buyer');
-    } else {
-      navigate('home');
+  const resetProductForm = useCallback(() => {
+    setEditingProductId(null);
+    setTitle('');
+    setSku('');
+    setCategoryId(categories[0]?.id || 'electronics');
+    setBrand('');
+    setPrice('');
+    setOriginalPrice('');
+    setDiscountPrice('');
+    setStock('10');
+    setShippingFee('250');
+    setDeliveryEstimate('2-4 business days');
+    setFulfillmentMode('FBM');
+    setFbaLockNotice(false);
+    setVariants([]);
+    setVariantInput('');
+    setSpecifications([]);
+    setProductImages([]);
+    setDescription('');
+  }, [categories]);
+
+  useEffect(() => {
+    if (tab !== 'add-product' && editingProductId) {
+      resetProductForm();
     }
-  };
+  }, [tab, editingProductId, resetProductForm]);
 
   // Minimal Auth-Gate Header (used only when unauthenticated / pending / rejected)
   const renderAuthGateHeader = (storeTitle?: string) => (
@@ -721,14 +751,9 @@ export const SellerDashboardPage: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleBuyerModeClick}
-              className="h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
-            >
-              Buyer Mode
-            </button>
-            {firebaseUser && (
+            {!firebaseUser ? (
+              <LoginDropdown tone="inverse" />
+            ) : (
               <button
                 type="button"
                 onClick={() => void logout()}
@@ -820,8 +845,15 @@ export const SellerDashboardPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
+                  onClick={() => switchMode('buyer')}
+                  className="h-10 px-5 rounded-xl bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShoppingBag className="w-4 h-4" /> Switch to Buyer Mode
+                </button>
+                <button
+                  type="button"
                   onClick={() => void logout()}
-                  className="h-10 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="h-10 px-5 rounded-xl border border-[#E5EAF2] text-[#17233B] text-sm font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" /> Logout
                 </button>
@@ -873,10 +905,10 @@ export const SellerDashboardPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void logout()}
-                  className="h-10 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => switchMode('buyer')}
+                  className="h-10 px-5 rounded-xl border border-[#E5EAF2] text-[#17233B] text-sm font-semibold hover:bg-slate-50 cursor-pointer"
                 >
-                  <LogOut className="w-4 h-4" /> Logout
+                  Switch to Buyer Mode
                 </button>
               </div>
             </div>
@@ -901,14 +933,14 @@ export const SellerDashboardPage: React.FC = () => {
                 onClick={() => navigate('seller-onboarding')}
                 className="h-10 px-6 rounded-xl bg-[#0964D8] text-white text-sm font-semibold cursor-pointer"
               >
-                Become a Seller
+                Complete Store Setup
               </button>
               <button
                 type="button"
-                onClick={() => void logout()}
+                onClick={() => switchMode('buyer')}
                 className="h-10 px-5 rounded-xl border border-[#E5EAF2] text-[#17233B] text-sm font-semibold hover:bg-slate-50 cursor-pointer"
               >
-                Logout
+                Switch to Buyer Mode
               </button>
             </div>
           </div>
@@ -1042,25 +1074,6 @@ export const SellerDashboardPage: React.FC = () => {
   // =========================================================================
   // HANDLERS
   // =========================================================================
-  const resetProductForm = () => {
-    setEditingProductId(null);
-    setTitle('');
-    setSku('');
-    setCategoryId(categories[0]?.id || 'electronics');
-    setBrand('');
-    setPrice('');
-    setOriginalPrice('');
-    setDiscountPrice('');
-    setStock('10');
-    setShippingFee('250');
-    setDeliveryEstimate('2-4 business days');
-    setVariants([]);
-    setVariantInput('');
-    setSpecifications([]);
-    setProductImages([]);
-    setDescription('');
-  };
-
   const addVariantChip = () => {
     const clean = variantInput.trim().slice(0, 60);
     if (!clean) return;
@@ -1177,6 +1190,7 @@ export const SellerDashboardPage: React.FC = () => {
         reviewCount: existing?.reviewCount ?? 0,
         shippingFee: Number.isFinite(Number(shippingFee)) ? Math.max(0, Number(shippingFee)) : 0,
         deliveryEstimate: deliveryEstimate.trim().slice(0, 80) || '2-4 business days',
+        fulfillmentMode: resolveEffectiveFulfillmentMode(fulfillmentMode, fbaEnabled),
         images: imgCheck.cleaned,
         imageUrl: imgCheck.cleaned[0],
         createdAt: existing?.createdAt || now,
@@ -1225,6 +1239,8 @@ export const SellerDashboardPage: React.FC = () => {
     setStock(String(p.stock));
     setShippingFee(String(p.shippingFee ?? 0));
     setDeliveryEstimate(p.deliveryEstimate || '2-4 business days');
+    setFulfillmentMode(resolveEffectiveFulfillmentMode(p.fulfillmentMode, fbaEnabled));
+    setFbaLockNotice(false);
     setVariants(Array.isArray(p.variants) ? p.variants : []);
     setVariantInput('');
     setSpecifications(Array.isArray(p.specifications) ? p.specifications : []);
@@ -1331,14 +1347,24 @@ export const SellerDashboardPage: React.FC = () => {
     showToast('Orders exported to CSV.', 'success');
   };
 
-  const openTrackingModal = (order: SellerOrder, targetStatus?: SellerOrder['fulfillmentStatus']) => {
+  const openTrackingModal = (order: SellerOrder) => {
+    const canEnterTracking =
+      order.fulfillmentStatus === 'packed' ||
+      order.fulfillmentStatus === 'shipped' ||
+      order.fulfillmentStatus === 'out_for_delivery';
+    if (!canEnterTracking) {
+      showToast('Please mark the order as Packed before entering a Courier Tracking Number.', 'error');
+      return;
+    }
     const existingCourier = order.courierName || COURIER_PARTNERS[0];
     const isListed = COURIER_PARTNERS.includes(existingCourier);
+    const nextStatus: SellerOrder['fulfillmentStatus'] =
+      order.fulfillmentStatus === 'out_for_delivery' ? 'out_for_delivery' : 'shipped';
     setTrackingModalOrder(order);
-    setTrackingTargetStatus(targetStatus || order.fulfillmentStatus);
+    setTrackingTargetStatus(nextStatus);
     setTrackingCourier(isListed ? existingCourier : '__custom__');
     setTrackingCustomCourier(isListed ? '' : existingCourier);
-    setTrackingNumberInput(order.trackingNumber || `TRK-${order.id.slice(-6).toUpperCase()}`);
+    setTrackingNumberInput(order.trackingNumber || '');
   };
 
   const commitFulfillmentUpdate = async (
@@ -1348,6 +1374,7 @@ export const SellerDashboardPage: React.FC = () => {
     trackingNumber: string,
   ) => {
     try {
+      const nowIso = new Date().toISOString();
       if (USE_CLOUD_FUNCTIONS) {
         await callSellerUpdateFulfillment({
           sellerOrderId: order.id,
@@ -1360,7 +1387,7 @@ export const SellerDashboardPage: React.FC = () => {
           fulfillmentStatus: status,
           courierName,
           trackingNumber,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         });
       }
       setSellerOrders((prev) =>
@@ -1371,13 +1398,14 @@ export const SellerDashboardPage: React.FC = () => {
                 fulfillmentStatus: status,
                 courierName,
                 trackingNumber,
+                updatedAt: nowIso,
               }
             : o,
         ),
       );
       setSelectedOrderDetail((prev) =>
         prev && prev.id === order.id
-          ? { ...prev, fulfillmentStatus: status, courierName, trackingNumber }
+          ? { ...prev, fulfillmentStatus: status, courierName, trackingNumber, updatedAt: nowIso }
           : prev,
       );
       showToast(`Order updated to ${getOrderStatusLabel(status)}`, 'success');
@@ -1390,40 +1418,140 @@ export const SellerDashboardPage: React.FC = () => {
     order: SellerOrder,
     status: SellerOrder['fulfillmentStatus'],
   ) => {
-    const allowedForward: Record<string, SellerOrder['fulfillmentStatus'][]> = {
-      pending: ['confirmed', 'packed', 'shipped', 'cancelled'],
-      placed: ['confirmed', 'packed', 'shipped', 'cancelled'],
-      confirmed: ['packed', 'shipped', 'cancelled'],
-      packed: ['shipped', 'out_for_delivery', 'cancelled'],
-      shipped: ['out_for_delivery', 'delivered'],
-      out_for_delivery: ['delivered'],
+    // Sellers can ONLY manually move orders to Confirmed, Packed (or Cancelled before shipping).
+    // Shipped is set automatically when Courier Tracking Number is entered after Packed.
+    // Delivered is confirmed by the Buyer via "Order Received".
+    const allowedManualBySeller: Record<string, SellerOrder['fulfillmentStatus'][]> = {
+      pending: ['confirmed', 'cancelled'],
+      placed: ['confirmed', 'cancelled'],
+      confirmed: ['packed', 'cancelled'],
+      packed: ['cancelled'],
+      shipped: [],
+      out_for_delivery: [],
       delivered: [],
       cancelled: [],
       return_requested: [],
       refunded: [],
     };
-    const nextAllowed = allowedForward[order.fulfillmentStatus] || [];
+    const nextAllowed = allowedManualBySeller[order.fulfillmentStatus] || [];
     if (order.fulfillmentStatus !== status && !nextAllowed.includes(status)) {
       showToast(
-        `Cannot change order status from ${getOrderStatusLabel(order.fulfillmentStatus)} to ${getOrderStatusLabel(status)}.`,
+        `Sellers cannot manually change status from ${getOrderStatusLabel(order.fulfillmentStatus)} to ${getOrderStatusLabel(status)}.`,
         'error',
       );
       return;
     }
 
-    if (['packed', 'shipped', 'out_for_delivery'].includes(status) && !order.trackingNumber) {
-      openTrackingModal(order, status);
+    await commitFulfillmentUpdate(
+      order,
+      status,
+      order.courierName || '',
+      order.trackingNumber || '',
+    );
+  };
+
+  const handleMarkCodPaymentReceived = async (order: SellerOrder) => {
+    if (!firebaseUser) return;
+    if (String(order.paymentMethod || '').toLowerCase() !== 'cod') return;
+    if (resolveEffectiveFulfillmentMode(order.fulfillmentMode, fbaEnabled) === 'FBA') {
+      showToast('AbbasiHub handles payment collection for FBA orders.', 'info');
       return;
     }
+    if (
+      order.fulfillmentStatus !== 'shipped' &&
+      order.fulfillmentStatus !== 'out_for_delivery' &&
+      order.fulfillmentStatus !== 'delivered'
+    ) {
+      showToast('Ship the order first before marking COD payment as received.', 'error');
+      return;
+    }
+    if (order.paymentStatus === 'paid' && order.sellerWalletCredited) return;
 
-    const courierName = order.courierName || COURIER_PARTNERS[0];
-    const trackingNumber = order.trackingNumber || `TRK-${order.id.slice(-6).toUpperCase()}`;
-    await commitFulfillmentUpdate(order, status, courierName, trackingNumber);
+    setMarkingPaidOrderId(order.id);
+    try {
+      const nowIso = new Date().toISOString();
+      const netAmt = Math.max(0, Math.round((Number(order.sellerNetAmount) || 0) * 100) / 100);
+      const shouldCredit = !order.sellerWalletCredited && netAmt > 0 && Boolean(order.sellerOwnerId);
+      const batch = writeBatch(db);
+      const soUpdate: Record<string, unknown> = {
+        paymentStatus: 'paid',
+        updatedAt: nowIso,
+      };
+      if (shouldCredit) {
+        soUpdate.sellerWalletCredited = true;
+        soUpdate.sellerWalletCreditedAt = nowIso;
+        batch.update(doc(db, 'users', order.sellerOwnerId), {
+          sellerWalletBalance: increment(netAmt),
+          lastCreditedSellerOrderId: order.id,
+          updatedAt: nowIso,
+        });
+        batch.set(doc(db, 'wallet_transactions', `WTX-EARN-${order.id}`), {
+          id: `WTX-EARN-${order.id}`,
+          sellerOrderId: order.id,
+          orderId: order.orderId,
+          userId: order.sellerOwnerId,
+          walletType: 'seller',
+          type: 'seller_earning',
+          amount: netAmt,
+          method: 'cod',
+          note: `COD payment received for order #${order.orderId}`,
+          status: 'completed',
+          createdAt: nowIso,
+        });
+      }
+      batch.update(doc(db, 'sellerOrders', order.id), soUpdate);
+      await batch.commit();
+
+      setSellerOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? {
+                ...o,
+                paymentStatus: 'paid',
+                ...(shouldCredit
+                  ? { sellerWalletCredited: true, sellerWalletCreditedAt: nowIso }
+                  : {}),
+                updatedAt: nowIso,
+              }
+            : o,
+        ),
+      );
+      setSelectedOrderDetail((prev) =>
+        prev && prev.id === order.id
+          ? {
+              ...prev,
+              paymentStatus: 'paid',
+              ...(shouldCredit
+                ? { sellerWalletCredited: true, sellerWalletCreditedAt: nowIso }
+                : {}),
+              updatedAt: nowIso,
+            }
+          : prev,
+      );
+      showToast(
+        shouldCredit
+          ? `COD payment marked Paid & ${formatPrice(netAmt, currency)} released to Seller Wallet.`
+          : 'COD payment marked as Paid.',
+        'success',
+      );
+    } catch {
+      showToast('Could not mark COD payment as received. Please try again.', 'error');
+    } finally {
+      setMarkingPaidOrderId(null);
+    }
   };
 
   const handleSaveTrackingModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!trackingModalOrder) return;
+    if (
+      trackingModalOrder.fulfillmentStatus !== 'packed' &&
+      trackingModalOrder.fulfillmentStatus !== 'shipped' &&
+      trackingModalOrder.fulfillmentStatus !== 'out_for_delivery'
+    ) {
+      showToast('Mark the order as Packed before adding a Courier Tracking Number.', 'error');
+      return;
+    }
     const resolvedCourier =
       trackingCourier === '__custom__'
         ? trackingCustomCourier.trim().slice(0, 80)
@@ -1433,15 +1561,20 @@ export const SellerDashboardPage: React.FC = () => {
       showToast('Please select or enter a courier name.', 'error');
       return;
     }
-    if (!resolvedTracking) {
-      showToast('Please enter a tracking number.', 'error');
+    if (resolvedTracking.length < 3) {
+      showToast('Please enter a valid Courier Tracking Number (minimum 3 characters).', 'error');
       return;
     }
+    // Entering a valid Courier Tracking Number on a Packed order automatically marks it Shipped.
+    const autoStatus: SellerOrder['fulfillmentStatus'] =
+      trackingModalOrder.fulfillmentStatus === 'out_for_delivery'
+        ? 'out_for_delivery'
+        : 'shipped';
     setUpdatingTracking(true);
     try {
       await commitFulfillmentUpdate(
         trackingModalOrder,
-        trackingTargetStatus,
+        autoStatus,
         resolvedCourier,
         resolvedTracking,
       );
@@ -1571,7 +1704,6 @@ export const SellerDashboardPage: React.FC = () => {
     try {
       const cleanLogo = cleanPlainString(settingLogoUrl).slice(0, 300000);
       const cleanBanner = cleanPlainString(settingBannerUrl).slice(0, 300000);
-      const cleanWhatsApp = cleanPlainString(settingWhatsApp).slice(0, 32);
       const cleanStore = cleanPlainString(settingStoreName).slice(0, 120);
       const cleanTagline = cleanPlainString(settingTagline).slice(0, 180);
       const cleanPolicies = cleanPlainString(settingPolicies).slice(0, 800);
@@ -1580,7 +1712,6 @@ export const SellerDashboardPage: React.FC = () => {
         await updateDoc(doc(db, 'sellers', effectiveSellerId), {
           storeName: cleanStore,
           tagline: cleanTagline,
-          whatsappNumber: cleanWhatsApp,
           logo: cleanLogo,
           banner: cleanBanner,
           description: cleanDesc,
@@ -1613,7 +1744,7 @@ export const SellerDashboardPage: React.FC = () => {
               firebaseUser.displayName ||
               cleanStore
             ).slice(0, 120),
-            phone: (sellerRequest?.verification?.phone || cleanWhatsApp || '').slice(0, 32),
+            phone: (sellerRequest?.verification?.phone || '').slice(0, 32),
             email: (firebaseUser.email || '').slice(0, 180),
             businessName: cleanStore.slice(0, 140),
             businessAddress: (sellerRequest?.verification?.businessAddress || '').slice(0, 300),
@@ -1629,7 +1760,6 @@ export const SellerDashboardPage: React.FC = () => {
           ...mySellerStore,
           storeName: cleanStore,
           tagline: cleanTagline,
-          whatsappNumber: cleanWhatsApp,
           logo: cleanLogo,
           banner: cleanBanner,
           description: cleanDesc,
@@ -1646,49 +1776,54 @@ export const SellerDashboardPage: React.FC = () => {
   };
 
   // =========================================================================
-  // EXPANDABLE NAVIGATION GROUPS (Matches Desktop & Mobile References)
+  // SELLER MODE PRIMARY NAVIGATION + SECONDARY TOOL GROUPS
   // =========================================================================
-  const navGroups: NavGroupConfig[] = [
-    {
-      id: 'business',
-      label: 'My Business',
-      icon: BarChart3,
-      items: [
-        { id: 'overview', label: 'Store Overview', icon: LayoutDashboard },
-        { id: 'analytics', label: 'Sales Analytics', icon: BarChart3 },
-        { id: 'reports', label: 'Business Reports', icon: FileSpreadsheet },
-        { id: 'health', label: 'Account Health', icon: Activity },
-      ],
-    },
+  const primarySellerNav: NavSubItem[] = [
+    { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
     {
       id: 'products',
-      label: 'Products',
+      label: 'My Products',
       icon: Package,
-      items: [
-        { id: 'add-product', label: editingProductId ? 'Edit Product' : 'Add New Product', icon: PlusCircle },
-        { id: 'products', label: 'Manage Products', icon: Package, productFilterPreset: 'all', badge: myProducts.length },
-        { id: 'inventory', label: 'Inventory Management', icon: Boxes, productFilterPreset: 'low_stock', badge: lowStockProducts.length || undefined },
-      ],
+      productFilterPreset: 'all',
+      badge: myProducts.length || undefined,
+    },
+    {
+      id: 'add-product',
+      label: editingProductId ? 'Edit Product' : 'Add Product',
+      icon: PlusCircle,
     },
     {
       id: 'orders',
       label: 'Orders',
       icon: ShoppingCart,
-      badge: pendingOrdersCount || undefined,
-      items: [
-        { id: 'orders', label: 'All Orders', icon: ShoppingBag, orderFilterPreset: 'all', badge: sellerOrders.length },
-        { id: 'orders', label: 'Pending Orders', icon: Clock, orderFilterPreset: 'pending', badge: pendingOrdersCount || undefined },
-        { id: 'shipping', label: 'Shipping & Delivery', icon: Truck },
-        { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw, badge: returnRequestsCount || undefined },
-      ],
+      orderFilterPreset: 'all',
+      badge: pendingOrdersCount || sellerOrders.length || undefined,
     },
     {
+      id: 'inventory',
+      label: 'Inventory',
+      icon: Boxes,
+      productFilterPreset: 'low_stock',
+      badge: lowStockProducts.length || undefined,
+    },
+    { id: 'analytics', label: 'Sales & Earnings', icon: BarChart3 },
+    { id: 'wallet', label: 'Wallet', icon: Wallet },
+    { id: 'settings', label: 'Store Settings', icon: Settings },
+    { id: 'account', label: 'Seller Account', icon: Store },
+  ];
+
+  const navGroups: NavGroupConfig[] = [
+    {
       id: 'finance',
-      label: 'Finance',
-      icon: Wallet,
+      label: 'Business & Payouts',
+      icon: FileSpreadsheet,
+      badge: pendingPayoutRequestsCount || returnRequestsCount || undefined,
       items: [
+        { id: 'reports', label: 'Business Reports', icon: FileSpreadsheet },
+        { id: 'health', label: 'Account Health', icon: Activity },
+        { id: 'shipping', label: 'Shipping & Delivery', icon: Truck },
+        { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw, badge: returnRequestsCount || undefined },
         { id: 'payouts', label: 'Earnings & Payout', icon: Wallet },
-        { id: 'wallet', label: 'Wallet', icon: Wallet },
         { id: 'transactions', label: 'Transactions', icon: Receipt },
         { id: 'payout-history', label: 'Payout History', icon: History, badge: pendingPayoutRequestsCount || undefined },
       ],
@@ -1714,12 +1849,11 @@ export const SellerDashboardPage: React.FC = () => {
       ],
     },
     {
-      id: 'settings',
-      label: 'Account & Settings',
-      icon: Settings,
+      id: 'support',
+      label: 'Verification & Support',
+      icon: ShieldCheck,
       items: [
         { id: 'verification', label: 'Seller Verification', icon: ShieldCheck },
-        { id: 'settings', label: 'Store Settings', icon: Settings },
         { id: 'team', label: 'Team Management', icon: Users },
         { id: 'support', label: 'Help & Support', icon: HelpCircle },
       ],
@@ -1754,7 +1888,7 @@ export const SellerDashboardPage: React.FC = () => {
   const globalSearchResults = (() => {
     const q = globalSearch.trim().toLowerCase();
     if (!q) return { products: [], orders: [], modules: [] };
-    const flatModules = navGroups.flatMap((g) => g.items);
+    const flatModules = [...primarySellerNav, ...navGroups.flatMap((g) => g.items)];
     return {
       products: myProducts
         .filter(
@@ -1809,8 +1943,16 @@ export const SellerDashboardPage: React.FC = () => {
                 <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <div className="min-w-0 leading-tight">
-                <div className="font-display font-extrabold text-sm sm:text-base tracking-tight whitespace-nowrap">
-                  ABBASIHUB
+                <div className="font-display font-extrabold text-sm sm:text-base tracking-tight whitespace-nowrap flex items-center gap-1.5">
+                  <span>ABBASIHUB</span>
+                  {demoMode && (
+                    <span
+                      data-no-translate="true"
+                      className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black uppercase tracking-wider"
+                    >
+                      DEMO MODE
+                    </span>
+                  )}
                 </div>
                 <div className="text-[10px] sm:text-[11px] text-blue-100 font-medium whitespace-nowrap">
                   Seller Center
@@ -1939,44 +2081,8 @@ export const SellerDashboardPage: React.FC = () => {
 
           {/* Right Controls */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {/* Desktop Buyer Mode | Seller Mode Active Green Pill */}
-            <div
-              role="tablist"
-              aria-label="Account Mode Switcher"
-              className="hidden md:inline-flex items-center p-0.5 rounded-full bg-[#063E8A]/80 border border-white/20"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={false}
-                onClick={handleBuyerModeClick}
-                className="h-7 px-3 rounded-full text-xs font-bold text-blue-100 hover:text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                <span>Buyer Mode</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={true}
-                onClick={() => selectSellerNav('overview')}
-                className="h-7 px-3 rounded-full bg-[#12B981] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
-              >
-                <Store className="w-3.5 h-3.5 shrink-0" />
-                <span>Seller Mode</span>
-              </button>
-            </div>
-
-            {/* Mobile Compact Green Seller Mode Indicator */}
-            <button
-              type="button"
-              onClick={handleBuyerModeClick}
-              title={isDualRole ? 'Switch to Buyer Mode' : 'Seller Mode Active'}
-              className="md:hidden h-7 px-2.5 rounded-full bg-[#12B981] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-xs"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Seller</span>
-            </button>
+            {/* Compact Mode Switcher (Seller Mode <-> Buyer Mode) */}
+            <ModeSwitcherToggle tone="dark" compact />
 
             {/* Notifications Bell */}
             <button
@@ -2053,22 +2159,22 @@ export const SellerDashboardPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setProfileMenuOpen(false);
-                      navigate('seller-store', { sellerId: effectiveSellerId });
+                      selectSellerNav('wallet');
                     }}
                     className="w-full px-4 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5 text-[#0964D8]" />
-                    View Live Storefront
+                    <Wallet className="w-3.5 h-3.5 text-[#0964D8]" />
+                    Seller Wallet
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setProfileMenuOpen(false);
-                      handleBuyerModeClick();
+                      switchMode('buyer');
                     }}
-                    className="w-full px-4 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    className="w-full px-4 py-2 text-left hover:bg-blue-50 text-[#0B5ED7] font-semibold flex items-center gap-2 cursor-pointer"
                   >
-                    <ShoppingCart className="w-3.5 h-3.5 text-[#0964D8]" />
+                    <ShoppingBag className="w-3.5 h-3.5" />
                     Switch to Buyer Mode
                   </button>
                   <div className="my-1 border-t border-[#E5EAF2]" />
@@ -2111,9 +2217,6 @@ export const SellerDashboardPage: React.FC = () => {
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <span className="px-2 py-0.5 rounded-full bg-[#12B981] text-white text-[10px] font-bold uppercase">
-                  Seller
-                </span>
                 <button
                   type="button"
                   aria-label="Close Seller Drawer"
@@ -2125,8 +2228,8 @@ export const SellerDashboardPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Store Profile Block */}
-            <div className="p-4 border-b border-[#E5EAF2] dark:border-slate-800 shrink-0">
+            {/* Store Profile Block + Mode Switcher */}
+            <div className="p-4 border-b border-[#E5EAF2] dark:border-slate-800 shrink-0 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-11 h-11 rounded-full bg-[#0964D8] text-white font-bold flex items-center justify-center overflow-hidden shrink-0">
@@ -2138,7 +2241,7 @@ export const SellerDashboardPage: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
-                      <span className="font-display font-bold text-sm text-[#17233B] truncate">
+                      <span className="font-display font-bold text-sm text-[#17233B] dark:text-white truncate">
                         {effectiveStoreName}
                       </span>
                       <CheckCircle2 className="w-4 h-4 text-[#0964D8] shrink-0" />
@@ -2161,100 +2264,150 @@ export const SellerDashboardPage: React.FC = () => {
               </div>
 
               {drawerStoreMenuOpen && (
-                <div className="mt-3 pt-2.5 border-t border-[#E5EAF2] flex gap-2">
+                <div className="pt-2.5 border-t border-[#E5EAF2] flex gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setSellerDrawerOpen(false);
-                      navigate('seller-store', { sellerId: effectiveSellerId });
+                      selectSellerNav('settings');
                     }}
                     className="flex-1 h-8 px-2.5 rounded-lg bg-blue-50 text-[#0964D8] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" /> Storefront
+                    <Settings className="w-3.5 h-3.5" /> Store Settings
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setSellerDrawerOpen(false);
-                      handleBuyerModeClick();
+                      selectSellerNav('wallet');
                     }}
                     className="flex-1 h-8 px-2.5 rounded-lg border border-[#E5EAF2] text-[#17233B] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    <ShoppingCart className="w-3.5 h-3.5" /> Buyer Mode
+                    <Wallet className="w-3.5 h-3.5" /> Seller Wallet
                   </button>
                 </div>
               )}
+
+              <ModeSwitcherToggle variant="panel" onAfterSelect={() => setSellerDrawerOpen(false)} />
             </div>
 
-            {/* Expandable White Drawer Menu Groups */}
-            <nav className="flex-1 overflow-y-auto p-3 space-y-1.5">
-              {navGroups.map((group) => {
-                const GroupIcon = group.icon;
-                const isOpen = Boolean(expandedGroups[group.id]);
-                const groupHasActive = group.items.some((it) => it.id === tab);
-                return (
-                  <div key={group.id} className="rounded-xl overflow-hidden">
+            {/* Primary Seller Navigation + Secondary Tools */}
+            <nav aria-label="Seller Navigation" className="flex-1 overflow-y-auto p-3 space-y-3">
+              <div className="space-y-1">
+                <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#758197]">
+                  Seller Menu
+                </div>
+                {primarySellerNav.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  return (
                     <button
+                      key={item.id}
                       type="button"
-                      onClick={() => toggleGroup(group.id)}
+                      onClick={() =>
+                        selectSellerNav(item.id, {
+                          orderPreset: item.orderFilterPreset,
+                          productPreset: item.productFilterPreset,
+                        })
+                      }
                       className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
-                        isOpen || groupHasActive
-                          ? 'bg-blue-50 text-[#0964D8]'
-                          : 'text-[#17233B] hover:bg-slate-50'
+                        active
+                          ? 'bg-[#0B1F3A] text-white shadow-xs'
+                          : 'text-[#17233B] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
-                        <GroupIcon className="w-4 h-4 shrink-0 text-[#0964D8]" />
-                        <span className="truncate">{group.label}</span>
-                        {group.badge !== undefined && group.badge > 0 && (
-                          <span className="min-w-[18px] h-4 px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
-                            {group.badge}
-                          </span>
-                        )}
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-[#0964D8]'}`} />
+                        <span className="truncate">{item.label}</span>
                       </span>
-                      {isOpen ? (
-                        <ChevronUp className="w-4 h-4 shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4 shrink-0" />
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span
+                          className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-blue-50 text-[#0964D8]'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
                       )}
                     </button>
+                  );
+                })}
+              </div>
 
-                    {isOpen && (
-                      <div className="ml-5 pl-3 border-l border-[#E5EAF2] my-1 space-y-0.5">
-                        {group.items.map((sub) => {
-                          const active =
-                            tab === sub.id &&
-                            (!sub.orderFilterPreset || orderFilter === sub.orderFilterPreset);
-                          return (
-                            <button
-                              key={`${sub.id}-${sub.label}`}
-                              type="button"
-                              onClick={() =>
-                                selectSellerNav(sub.id, {
-                                  orderPreset: sub.orderFilterPreset,
-                                  productPreset: sub.productFilterPreset,
-                                })
-                              }
-                              className={`w-full px-2.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer text-left ${
-                                active
-                                  ? 'text-[#0964D8] font-bold bg-blue-50/70'
-                                  : 'text-[#17233B] hover:bg-slate-50'
-                              }`}
-                            >
-                              <span className="truncate">{sub.label}</span>
-                              {sub.badge !== undefined && sub.badge > 0 && (
-                                <span className="text-[11px] font-mono text-[#758197] tabular-nums">
-                                  {sub.badge}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              <div className="pt-2 border-t border-[#E5EAF2] dark:border-slate-800 space-y-1.5">
+                <div className="px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#758197]">
+                  More Tools
+                </div>
+                {navGroups.map((group) => {
+                  const GroupIcon = group.icon;
+                  const isOpen = Boolean(expandedGroups[group.id]);
+                  const groupHasActive = group.items.some((it) => it.id === tab);
+                  return (
+                    <div key={group.id} className="rounded-xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.id)}
+                        className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                          isOpen || groupHasActive
+                            ? 'bg-blue-50 text-[#0964D8]'
+                            : 'text-[#17233B] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <GroupIcon className="w-4 h-4 shrink-0 text-[#0964D8]" />
+                          <span className="truncate">{group.label}</span>
+                          {group.badge !== undefined && group.badge > 0 && (
+                            <span className="min-w-[18px] h-4 px-1 rounded-full bg-[#EF4444] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                              {group.badge}
+                            </span>
+                          )}
+                        </span>
+                        {isOpen ? (
+                          <ChevronUp className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 shrink-0" />
+                        )}
+                      </button>
+
+                      {isOpen && (
+                        <div className="ml-5 pl-3 border-l border-[#E5EAF2] my-1 space-y-0.5">
+                          {group.items.map((sub) => {
+                            const active =
+                              tab === sub.id &&
+                              (!sub.orderFilterPreset || orderFilter === sub.orderFilterPreset);
+                            return (
+                              <button
+                                key={`${sub.id}-${sub.label}`}
+                                type="button"
+                                onClick={() =>
+                                  selectSellerNav(sub.id, {
+                                    orderPreset: sub.orderFilterPreset,
+                                    productPreset: sub.productFilterPreset,
+                                  })
+                                }
+                                className={`w-full px-2.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer text-left ${
+                                  active
+                                    ? 'text-[#0964D8] font-bold bg-blue-50/70'
+                                    : 'text-[#17233B] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <span className="truncate">{sub.label}</span>
+                                {sub.badge !== undefined && sub.badge > 0 && (
+                                  <span className="text-[11px] font-mono text-[#758197] tabular-nums">
+                                    {sub.badge}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </nav>
 
             {/* Drawer Pinned Footer: Dark Mode & Logout */}
@@ -2337,31 +2490,60 @@ export const SellerDashboardPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => navigate('seller-store', { sellerId: effectiveSellerId })}
+                onClick={() => selectSellerNav('settings')}
                 className="w-full h-8 px-3 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
               >
-                <span>View Storefront</span>
+                <span>Store Settings</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {/* Primary Dashboard Link */}
+            {/* Primary Seller Mode Navigation */}
             <div className="p-3 space-y-1">
-              <button
-                type="button"
-                onClick={() => selectSellerNav('overview')}
-                className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 cursor-pointer transition-colors ${
-                  tab === 'overview'
-                    ? 'bg-[#0964D8] text-white shadow-sm'
-                    : 'text-blue-100 hover:bg-white/10'
-                }`}
-              >
-                <LayoutDashboard className="w-4 h-4 shrink-0" />
-                <span>Dashboard</span>
-              </button>
+              <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-200/75">
+                Seller Navigation
+              </div>
+              {primarySellerNav.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      selectSellerNav(item.id, {
+                        orderPreset: item.orderFilterPreset,
+                        productPreset: item.productFilterPreset,
+                      })
+                    }
+                    className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#0964D8] text-white shadow-sm'
+                        : 'text-blue-100 hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums ${
+                          active ? 'bg-white/25 text-white' : 'bg-white/15 text-blue-100'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
 
-              {/* Expandable Groups */}
-              <div className="pt-2 space-y-1">
+              {/* Secondary Expandable Tool Groups */}
+              <div className="pt-3 mt-2 border-t border-white/10 space-y-1">
+                <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-200/75">
+                  More Tools
+                </div>
                 {navGroups.map((group) => {
                   const GroupIcon = group.icon;
                   const isOpen = Boolean(expandedGroups[group.id]);
@@ -2390,37 +2572,35 @@ export const SellerDashboardPage: React.FC = () => {
 
                       {isOpen && (
                         <div className="pl-7 pr-1 py-0.5 space-y-0.5">
-                          {group.items
-                            .filter((item) => !(group.id === 'business' && item.id === 'overview'))
-                            .map((sub) => {
-                              const active =
-                                tab === sub.id &&
-                                (!sub.orderFilterPreset || orderFilter === sub.orderFilterPreset);
-                              return (
-                                <button
-                                  key={`${sub.id}-${sub.label}`}
-                                  type="button"
-                                  onClick={() =>
-                                    selectSellerNav(sub.id, {
-                                      orderPreset: sub.orderFilterPreset,
-                                      productPreset: sub.productFilterPreset,
-                                    })
-                                  }
-                                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer text-left transition-colors ${
-                                    active
-                                      ? 'bg-[#0964D8] text-white font-semibold'
-                                      : 'text-blue-100/80 hover:text-white hover:bg-white/10'
-                                  }`}
-                                >
-                                  <span className="truncate">{sub.label}</span>
-                                  {sub.badge !== undefined && sub.badge > 0 && (
-                                    <span className="text-[10px] font-mono tabular-nums text-blue-200">
-                                      {sub.badge}
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
+                          {group.items.map((sub) => {
+                            const active =
+                              tab === sub.id &&
+                              (!sub.orderFilterPreset || orderFilter === sub.orderFilterPreset);
+                            return (
+                              <button
+                                key={`${sub.id}-${sub.label}`}
+                                type="button"
+                                onClick={() =>
+                                  selectSellerNav(sub.id, {
+                                    orderPreset: sub.orderFilterPreset,
+                                    productPreset: sub.productFilterPreset,
+                                  })
+                                }
+                                className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer text-left transition-colors ${
+                                  active
+                                    ? 'bg-[#0964D8] text-white font-semibold'
+                                    : 'text-blue-100/80 hover:text-white hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="truncate">{sub.label}</span>
+                                {sub.badge !== undefined && sub.badge > 0 && (
+                                  <span className="text-[10px] font-mono tabular-nums text-blue-200">
+                                    {sub.badge}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -2434,11 +2614,11 @@ export const SellerDashboardPage: React.FC = () => {
           <div className="p-3 border-t border-white/10 space-y-1 shrink-0">
             <button
               type="button"
-              onClick={() => navigate('seller-store', { sellerId: effectiveSellerId })}
+              onClick={() => selectSellerNav('wallet')}
               className="w-full px-3 py-2 rounded-lg text-xs font-semibold text-blue-100 hover:bg-white/10 flex items-center gap-2.5 cursor-pointer text-left"
             >
-              <Store className="w-4 h-4 shrink-0" />
-              <span>View Storefront</span>
+              <Wallet className="w-4 h-4 shrink-0" />
+              <span>Seller Wallet</span>
             </button>
             <button
               type="button"
@@ -2475,7 +2655,7 @@ export const SellerDashboardPage: React.FC = () => {
         </aside>
 
         {/* ==================== MAIN CONTENT WORKSPACE ==================== */}
-        <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-6 pb-24 lg:pb-8">
+        <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-6 pb-24">
           <div className="max-w-[1260px] mx-auto space-y-5">
             {/* 1. OVERVIEW DASHBOARD */}
             {tab === 'overview' && (
@@ -2696,6 +2876,95 @@ export const SellerDashboardPage: React.FC = () => {
                           maxLength={80}
                           className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none focus:border-[#0964D8]"
                         />
+                      </div>
+
+                      <div className="sm:col-span-2 space-y-2 pt-1">
+                        <label className="block text-xs font-semibold text-[#17233B]">
+                          Fulfillment Mode
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFulfillmentMode('FBM');
+                              setFbaLockNotice(false);
+                            }}
+                            className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                              resolveEffectiveFulfillmentMode(fulfillmentMode, fbaEnabled) === 'FBM'
+                                ? 'border-[#0964D8] bg-blue-50/70'
+                                : 'border-[#E5EAF2] bg-white hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#17233B]">
+                                Seller Fulfilled (FBM)
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                Active
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#758197] mt-1">
+                              You pack and ship orders directly with courier tracking.
+                            </p>
+                          </button>
+
+                          {fbaEnabled ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFulfillmentMode('FBA');
+                                setFbaLockNotice(false);
+                              }}
+                              className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                                fulfillmentMode === 'FBA'
+                                  ? 'border-[#0964D8] bg-blue-50/70'
+                                  : 'border-[#E5EAF2] bg-white hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#17233B]">
+                                  AbbasiHub Fulfilled (FBA)
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-[#0B5ED7] text-[10px] font-bold">
+                                  Available
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#758197] mt-1">
+                                AbbasiHub handles delivery and payment settlement.
+                              </p>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-disabled="true"
+                              onClick={() => {
+                                setFulfillmentMode('FBM');
+                                setFbaLockNotice(true);
+                                showToast(FBA_DISABLED_MESSAGE, 'info');
+                              }}
+                              className="text-left p-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-500 cursor-not-allowed opacity-85"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-600 inline-flex items-center gap-1.5">
+                                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                  AbbasiHub Fulfilled (FBA)
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  Locked
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-1">
+                                {FBA_DISABLED_MESSAGE}
+                              </p>
+                            </button>
+                          )}
+                        </div>
+                        {!fbaEnabled && fbaLockNotice && (
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                            <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                            <span>{FBA_DISABLED_MESSAGE}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2988,7 +3257,7 @@ export const SellerDashboardPage: React.FC = () => {
                                     <div className="truncate max-w-[230px] text-xs font-bold text-[#17233B]">
                                       {p.title}
                                     </div>
-                                    <div className="text-[11px] font-normal text-[#758197] flex items-center gap-2">
+                                    <div className="text-[11px] font-normal text-[#758197] flex items-center gap-2 flex-wrap">
                                       <span className="font-mono">{p.sku}</span>
                                       <span>·</span>
                                       <span>{imgCount} photo{imgCount === 1 ? '' : 's'}</span>
@@ -2998,6 +3267,14 @@ export const SellerDashboardPage: React.FC = () => {
                                           <span>{p.variants.length} opt</span>
                                         </>
                                       )}
+                                      {(() => {
+                                        const fmBadge = getFulfillmentBadgeMeta(p.fulfillmentMode, fbaEnabled);
+                                        return (
+                                          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${fmBadge.className}`}>
+                                            {fmBadge.label}
+                                          </span>
+                                        );
+                                      })()}
                                     </div>
                                   </div>
                                 </div>
@@ -3136,7 +3413,9 @@ export const SellerDashboardPage: React.FC = () => {
                         'confirmed',
                         'packed',
                         'shipped',
-                        'out_for_delivery',
+                        ...(sellerOrders.some((o) => o.fulfillmentStatus === 'out_for_delivery')
+                          ? (['out_for_delivery'] as OrderFilter[])
+                          : []),
                         'delivered',
                         'cancelled',
                       ] as OrderFilter[]
@@ -3204,33 +3483,117 @@ export const SellerDashboardPage: React.FC = () => {
                             </td>
                             <td className="px-4 py-3">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <select
-                                  value={o.fulfillmentStatus === 'placed' ? 'pending' : o.fulfillmentStatus}
-                                  onChange={(e) =>
-                                    void handleUpdateFulfillment(
-                                      o,
-                                      e.target.value as SellerOrder['fulfillmentStatus'],
-                                    )
-                                  }
-                                  className="h-8 px-2 rounded-lg border border-[#E5EAF2] text-xs font-semibold bg-white"
-                                >
-                                  <option value="pending">Placed</option>
-                                  <option value="confirmed">Confirmed</option>
-                                  <option value="packed">Packed</option>
-                                  <option value="shipped">Shipped</option>
-                                  <option value="out_for_delivery">Out for Delivery</option>
-                                  <option value="delivered">Delivered</option>
-                                  <option value="cancelled">Cancelled</option>
-                                </select>
-                                <button
-                                  type="button"
-                                  onClick={() => openTrackingModal(o)}
-                                  title="Assign Courier & Tracking"
-                                  className="h-8 px-2.5 rounded-lg border border-[#E5EAF2] bg-white hover:bg-slate-50 text-[#17233B] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Truck className="w-3.5 h-3.5 text-[#0964D8]" />
-                                  <span className="hidden xl:inline">Tracking</span>
-                                </button>
+                                {['pending', 'placed', 'confirmed', 'packed'].includes(
+                                  o.fulfillmentStatus,
+                                ) ? (
+                                  <select
+                                    value={o.fulfillmentStatus === 'placed' ? 'pending' : o.fulfillmentStatus}
+                                    onChange={(e) =>
+                                      void handleUpdateFulfillment(
+                                        o,
+                                        e.target.value as SellerOrder['fulfillmentStatus'],
+                                      )
+                                    }
+                                    className="h-8 px-2 rounded-lg border border-[#E5EAF2] text-xs font-semibold bg-white"
+                                  >
+                                    {(o.fulfillmentStatus === 'pending' ||
+                                      o.fulfillmentStatus === 'placed') && (
+                                      <option value="pending" disabled>
+                                        Placed
+                                      </option>
+                                    )}
+                                    {(o.fulfillmentStatus === 'pending' ||
+                                      o.fulfillmentStatus === 'placed' ||
+                                      o.fulfillmentStatus === 'confirmed') && (
+                                      <option value="confirmed">Confirmed</option>
+                                    )}
+                                    {(o.fulfillmentStatus === 'confirmed' ||
+                                      o.fulfillmentStatus === 'packed') && (
+                                      <option value="packed">Packed</option>
+                                    )}
+                                    <option value="cancelled">Cancelled</option>
+                                  </select>
+                                ) : (
+                                  <span
+                                    className={`inline-flex items-center h-8 px-2.5 rounded-lg border text-xs font-semibold ${
+                                      o.fulfillmentStatus === 'delivered'
+                                        ? 'bg-emerald-50 text-[#12B981] border-emerald-200'
+                                        : o.fulfillmentStatus === 'shipped' ||
+                                            o.fulfillmentStatus === 'out_for_delivery'
+                                          ? 'bg-blue-50 text-[#0964D8] border-blue-200'
+                                          : 'bg-red-50 text-[#EF4444] border-red-200'
+                                    }`}
+                                  >
+                                    {getOrderStatusLabel(o.fulfillmentStatus)}
+                                  </span>
+                                )}
+                                {o.fulfillmentStatus === 'packed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openTrackingModal(o)}
+                                    title="Enter Courier Tracking Number to mark Shipped"
+                                    className="h-8 px-2.5 rounded-lg bg-[#0964D8] hover:bg-[#0756BE] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Truck className="w-3.5 h-3.5" />
+                                    <span>Enter Tracking #</span>
+                                  </button>
+                                )}
+                                {(o.fulfillmentStatus === 'shipped' ||
+                                  o.fulfillmentStatus === 'out_for_delivery') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openTrackingModal(o)}
+                                    title="Update Courier Tracking Number"
+                                    className="h-8 px-2.5 rounded-lg border border-[#E5EAF2] bg-white hover:bg-slate-50 text-[#17233B] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Truck className="w-3.5 h-3.5 text-[#0964D8]" />
+                                    <span className="hidden xl:inline">Tracking</span>
+                                  </button>
+                                )}
+                                {(() => {
+                                  const effPay = getEffectivePaymentStatus(o);
+                                  const pBadge = getOrderPaymentStatusBadge(effPay, o.paymentMethod);
+                                  const isFbaOrder =
+                                    resolveEffectiveFulfillmentMode(o.fulfillmentMode, fbaEnabled) === 'FBA';
+                                  const fmBadge = getFulfillmentBadgeMeta(o.fulfillmentMode, fbaEnabled);
+                                  const canMarkCodPaid =
+                                    !isFbaOrder &&
+                                    String(o.paymentMethod || '').toLowerCase() === 'cod' &&
+                                    effPay !== 'paid' &&
+                                    (o.fulfillmentStatus === 'shipped' ||
+                                      o.fulfillmentStatus === 'out_for_delivery' ||
+                                      o.fulfillmentStatus === 'delivered');
+                                  return (
+                                    <>
+                                      <span
+                                        className={`inline-flex items-center h-8 px-2 rounded-lg border text-[10px] font-bold uppercase ${fmBadge.className}`}
+                                      >
+                                        {fmBadge.label}
+                                      </span>
+                                      <span
+                                        className={`inline-flex items-center h-8 px-2 rounded-lg border text-[10px] font-bold uppercase ${pBadge.className}`}
+                                      >
+                                        {pBadge.label}
+                                      </span>
+                                      {canMarkCodPaid && (
+                                        <button
+                                          type="button"
+                                          disabled={markingPaidOrderId === o.id}
+                                          onClick={() => void handleMarkCodPaymentReceived(o)}
+                                          title="Mark COD payment received and release net amount to Seller Wallet"
+                                          className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                        >
+                                          <CheckCircle2 className="w-3.5 h-3.5" />
+                                          <span>
+                                            {markingPaidOrderId === o.id
+                                              ? 'Saving...'
+                                              : 'Mark Payment Received'}
+                                          </span>
+                                        </button>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                                 <button
                                   type="button"
                                   onClick={() => setSelectedOrderDetail(o)}
@@ -3658,17 +4021,6 @@ export const SellerDashboardPage: React.FC = () => {
                       )}
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#17233B] mb-1">
-                      WhatsApp Number (for store WhatsApp button)
-                    </label>
-                    <input
-                      value={settingWhatsApp}
-                      onChange={(e) => setSettingWhatsApp(e.target.value)}
-                      placeholder="e.g. 03001234567 or 923001234567"
-                      className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none focus:border-[#0964D8]"
-                    />
-                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-semibold text-[#17233B] mb-1">Store Description</label>
@@ -3994,6 +4346,182 @@ export const SellerDashboardPage: React.FC = () => {
                 showToast={showToast}
               />
             )}
+
+            {/* 12. SELLER ACCOUNT HUB */}
+            {tab === 'account' && (
+              <div className="space-y-4 max-w-4xl">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E5EAF2] dark:border-slate-800 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-14 h-14 rounded-full overflow-hidden border-2 border-blue-100 bg-[#0964D8] text-white flex items-center justify-center shrink-0">
+                      {settingLogoUrl ? (
+                        <img
+                          src={settingLogoUrl}
+                          alt={effectiveStoreName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Store className="w-6 h-6" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h1 className="font-display font-extrabold text-lg sm:text-xl text-[#17233B] dark:text-white truncate">
+                          {effectiveStoreName}
+                        </h1>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-extrabold uppercase tracking-wide">
+                          SELLER ACCOUNT
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-[#758197] truncate mt-0.5">
+                        {firebaseUser.email}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="w-full sm:w-auto sm:min-w-[230px]">
+                    <ModeSwitcherToggle variant="panel" />
+                  </div>
+                </div>
+
+                <div className="space-y-2.5" role="menu" aria-label="Seller Account Menu">
+                  {[
+                    {
+                      id: 'my-store',
+                      title: 'My Store',
+                      subtitle: 'View your live public storefront',
+                      icon: Store,
+                      onClick: () => navigate('seller-store', { sellerId: effectiveSellerId }),
+                    },
+                    {
+                      id: 'inventory',
+                      title: 'Inventory',
+                      subtitle: 'Stock levels & low-stock alerts',
+                      icon: Boxes,
+                      badge: lowStockProducts.length || undefined,
+                      onClick: () => selectSellerNav('inventory', { productPreset: 'low_stock' }),
+                    },
+                    {
+                      id: 'reports',
+                      title: 'Sales Reports',
+                      subtitle: 'Business performance & CSV exports',
+                      icon: FileSpreadsheet,
+                      onClick: () => selectSellerNav('reports'),
+                    },
+                    {
+                      id: 'analytics',
+                      title: 'Earnings',
+                      subtitle: 'Gross sales, commission & net earnings',
+                      icon: BarChart3,
+                      onClick: () => selectSellerNav('analytics'),
+                    },
+                    {
+                      id: 'wallet',
+                      title: 'Seller Wallet',
+                      subtitle: 'Available balance & transaction ledger',
+                      icon: Wallet,
+                      metaText: formatPrice(sellerWalletBalance, currency),
+                      onClick: () => selectSellerNav('wallet'),
+                    },
+                    {
+                      id: 'payouts',
+                      title: 'Withdraw Money',
+                      subtitle: 'Request payout to JazzCash, Easypaisa or Bank',
+                      icon: Download,
+                      badge: pendingPayoutRequestsCount || undefined,
+                      onClick: () => selectSellerNav('payouts'),
+                    },
+                    {
+                      id: 'reviews',
+                      title: 'Reviews',
+                      subtitle: 'Verified buyer ratings & feedback',
+                      icon: Star,
+                      badge: sellerReviews.length || undefined,
+                      onClick: () => selectSellerNav('reviews'),
+                    },
+                    {
+                      id: 'shipping',
+                      title: 'Shipping Settings',
+                      subtitle: 'Courier partners, dispatch & tracking rules',
+                      icon: Truck,
+                      onClick: () => selectSellerNav('shipping'),
+                    },
+                    {
+                      id: 'settings',
+                      title: 'Store Settings',
+                      subtitle: 'Store profile, logo & payout accounts',
+                      icon: Settings,
+                      onClick: () => selectSellerNav('settings'),
+                    },
+                    {
+                      id: 'support',
+                      title: 'Help & Support',
+                      subtitle: 'Seller support tickets & assistance',
+                      icon: HelpCircle,
+                      onClick: () => selectSellerNav('support'),
+                    },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={item.onClick}
+                        className="w-full bg-white dark:bg-slate-900 rounded-[12px] border border-[#E5EAF2] dark:border-slate-800 hover:border-blue-200 hover:bg-slate-50/70 dark:hover:bg-slate-800 px-4 py-3.5 min-h-[64px] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer shadow-2xs"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-10 h-10 rounded-full bg-blue-50 text-[#0B5ED7] flex items-center justify-center shrink-0">
+                            <Icon className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-display font-bold text-sm sm:text-[15px] text-[#17233B] dark:text-white truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-xs text-[#758197] truncate mt-0.5">
+                              {item.subtitle}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {item.metaText && (
+                            <span className="text-xs font-bold text-[#0B5ED7] tabular-nums">
+                              {item.metaText}
+                            </span>
+                          )}
+                          {typeof item.badge === 'number' && item.badge > 0 && (
+                            <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-blue-50 text-[#0B5ED7] text-xs font-bold flex items-center justify-center tabular-nums">
+                              {item.badge}
+                            </span>
+                          )}
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void logout()}
+                    className="w-full bg-white dark:bg-slate-900 rounded-[12px] border border-red-200 hover:bg-red-50/60 px-4 py-3.5 min-h-[64px] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer shadow-2xs"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-full bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                        <LogOut className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display font-bold text-sm sm:text-[15px] text-red-600 truncate">
+                          Logout
+                        </div>
+                        <div className="text-xs text-red-400 truncate mt-0.5">
+                          Sign out of your account safely
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-red-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </main>
       </div>
@@ -4127,21 +4655,68 @@ export const SellerDashboardPage: React.FC = () => {
                 <span>Seller Net Earning</span>
                 <span className="tabular-nums">{formatPrice(selectedOrderDetail.sellerNetAmount, currency)}</span>
               </div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[#758197]">Fulfillment</span>
+                {(() => {
+                  const fmBadge = getFulfillmentBadgeMeta(selectedOrderDetail.fulfillmentMode, fbaEnabled);
+                  return (
+                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${fmBadge.className}`}>
+                      {fmBadge.label}
+                    </span>
+                  );
+                })()}
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[#758197]">Payment Status</span>
+                {(() => {
+                  const effPay = getEffectivePaymentStatus(selectedOrderDetail);
+                  const pBadge = getOrderPaymentStatusBadge(effPay, selectedOrderDetail.paymentMethod);
+                  return (
+                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${pBadge.className}`}>
+                      {pBadge.label}
+                    </span>
+                  );
+                })()}
+              </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const orderRef = selectedOrderDetail;
-                  setSelectedOrderDetail(null);
-                  openTrackingModal(orderRef);
-                }}
-                className="h-9 px-4 rounded-xl bg-[#0964D8] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Truck className="w-3.5 h-3.5" />
-                Assign Courier &amp; Tracking
-              </button>
+            <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+              {resolveEffectiveFulfillmentMode(selectedOrderDetail.fulfillmentMode, fbaEnabled) !== 'FBA' &&
+                String(selectedOrderDetail.paymentMethod || '').toLowerCase() === 'cod' &&
+                getEffectivePaymentStatus(selectedOrderDetail) !== 'paid' &&
+                (selectedOrderDetail.fulfillmentStatus === 'shipped' ||
+                  selectedOrderDetail.fulfillmentStatus === 'out_for_delivery' ||
+                  selectedOrderDetail.fulfillmentStatus === 'delivered') && (
+                  <button
+                    type="button"
+                    disabled={markingPaidOrderId === selectedOrderDetail.id}
+                    onClick={() => void handleMarkCodPaymentReceived(selectedOrderDetail)}
+                    className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {markingPaidOrderId === selectedOrderDetail.id
+                      ? 'Saving...'
+                      : 'Mark Payment Received'}
+                  </button>
+                )}
+              {(selectedOrderDetail.fulfillmentStatus === 'packed' ||
+                selectedOrderDetail.fulfillmentStatus === 'shipped' ||
+                selectedOrderDetail.fulfillmentStatus === 'out_for_delivery') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const orderRef = selectedOrderDetail;
+                    setSelectedOrderDetail(null);
+                    openTrackingModal(orderRef);
+                  }}
+                  className="h-9 px-4 rounded-xl bg-[#0964D8] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Truck className="w-3.5 h-3.5" />
+                  {selectedOrderDetail.fulfillmentStatus === 'packed'
+                    ? 'Enter Tracking # to Ship'
+                    : 'Update Courier Tracking'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedOrderDetail(null)}
@@ -4180,23 +4755,17 @@ export const SellerDashboardPage: React.FC = () => {
               {trackingModalOrder.buyerName} ({trackingModalOrder.city})
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#17233B] mb-1">
-                Fulfillment Status
-              </label>
-              <select
-                value={trackingTargetStatus === 'placed' ? 'pending' : trackingTargetStatus}
-                onChange={(e) =>
-                  setTrackingTargetStatus(e.target.value as SellerOrder['fulfillmentStatus'])
-                }
-                className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-xs font-semibold bg-white outline-none focus:border-[#0964D8]"
-              >
-                <option value="confirmed">Confirmed</option>
-                <option value="packed">Packed</option>
-                <option value="shipped">Shipped</option>
-                <option value="out_for_delivery">Out for Delivery</option>
-                <option value="delivered">Delivered</option>
-              </select>
+            <div className="rounded-xl bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900 leading-relaxed">
+              {trackingModalOrder.fulfillmentStatus === 'packed' ? (
+                <>
+                  Enter the real Courier Tracking Number below. As soon as you save it, the order status will{' '}
+                  <strong>automatically change to Shipped</strong>.
+                </>
+              ) : (
+                <>
+                  Current status: <strong>{getOrderStatusLabel(trackingTargetStatus)}</strong>. Updating tracking keeps it synced for the buyer.
+                </>
+              )}
             </div>
 
             <div>
@@ -4235,10 +4804,11 @@ export const SellerDashboardPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-[#17233B] mb-1">
-                Tracking Number / Consignment # *
+                Courier Tracking Number / Consignment # *
               </label>
               <input
                 required
+                minLength={3}
                 value={trackingNumberInput}
                 onChange={(e) => setTrackingNumberInput(e.target.value)}
                 placeholder="e.g. TCS-88291044"
@@ -4260,55 +4830,17 @@ export const SellerDashboardPage: React.FC = () => {
                 disabled={updatingTracking}
                 className="h-9 px-5 rounded-xl bg-[#0964D8] hover:bg-[#0756BE] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                {updatingTracking ? 'Saving...' : 'Save Dispatch Details'}
+                {updatingTracking
+                  ? 'Saving...'
+                  : trackingModalOrder.fulfillmentStatus === 'packed'
+                    ? 'Save Tracking & Mark Shipped'
+                    : 'Update Tracking Number'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* ==================== MOBILE FIXED BOTTOM NAVIGATION BAR ==================== */}
-      <nav
-        aria-label="Seller Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white dark:bg-slate-900 border-t border-[#E5EAF2] dark:border-slate-800 shadow-[0_-4px_12px_rgba(16,45,85,0.06)] pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="h-16 px-2 flex items-center justify-around">
-          {[
-            { id: 'overview' as SellerTab, label: 'Home', icon: LayoutDashboard, activeTabs: ['overview', 'analytics', 'reports', 'health'] },
-            { id: 'products' as SellerTab, label: 'Products', icon: Package, activeTabs: ['products', 'inventory', 'add-product'] },
-            { id: 'orders' as SellerTab, label: 'Orders', icon: ShoppingBag, badge: pendingOrdersCount, activeTabs: ['orders', 'shipping', 'returns'] },
-            { id: 'wallet' as SellerTab, label: 'Wallet', icon: Wallet, activeTabs: ['wallet', 'payouts', 'transactions', 'payout-history'] },
-            { id: 'settings' as SellerTab, label: 'Profile', icon: Users, activeTabs: ['settings', 'verification', 'team', 'support', 'messages', 'reviews', 'feedback', 'notifications'] },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = item.activeTabs.includes(tab);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectSellerNav(item.id)}
-                className={`relative flex flex-col items-center justify-center flex-1 min-w-0 h-full gap-0.5 text-[10px] sm:text-[11px] font-semibold cursor-pointer transition-colors ${
-                  active ? 'text-[#0964D8]' : 'text-[#758197] hover:text-[#17233B]'
-                }`}
-              >
-                {active && (
-                  <span
-                    className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-b bg-[#0964D8]"
-                    aria-hidden="true"
-                  />
-                )}
-                <Icon className="w-5 h-5 shrink-0" />
-                <span className="truncate max-w-full">{item.label}</span>
-                {Boolean(item.badge && item.badge > 0) && (
-                  <span className="absolute top-2 right-1/2 translate-x-4 min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
     </div>
   );
 };

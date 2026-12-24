@@ -5,22 +5,29 @@ import {
   AlertTriangle,
   Bell,
   CheckCheck,
+  CheckCircle2,
   Coins,
   Download,
   Flame,
   Image as ImageIcon,
+  LayoutPanelTop,
   LifeBuoy,
   Loader2,
+  Lock,
+  Package,
   Send,
   Settings,
   Shield,
   Trash2,
+  Truck,
   X,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { isPrimarySuperAdminEmail } from '../../lib/marketplaceReset';
+import { callSetAdminRoleClaim, USE_CLOUD_FUNCTIONS } from '../../lib/secureBackend';
 import { HeroSectionManager, TodaysDealsManager } from './HeroAndDealsManager';
 import { CurrencyRatesSettingsCard } from './CurrencyRatesSettingsCard';
+import { FooterSettingsPanel } from './FooterSettingsPanel';
 import {
   ADMIN_ROLE_LABELS,
   ALL_ADMIN_MENUS,
@@ -357,13 +364,24 @@ export const AdminManagementPanel: React.FC<{
       updatedAt: now,
     };
     try {
-      await setDoc(doc(db, 'admins', cleanUid), record);
-      await onLog('admin_saved', 'admin', cleanUid, `Assigned role ${role} to ${record.email}`);
+      if (USE_CLOUD_FUNCTIONS) {
+        await callSetAdminRoleClaim({
+          targetUid: cleanUid,
+          role,
+          permissions: record.permissions,
+        });
+      } else {
+        await setDoc(doc(db, 'admins', cleanUid), record);
+        await onLog('admin_saved', 'admin', cleanUid, `Assigned role ${role} to ${record.email}`);
+      }
       setUid(''); setEmail(''); setDisplayName('');
       showToast(`Admin permissions saved for ${record.email}.`, 'success');
       onRefresh();
-    } catch {
-      showToast('Could not save admin account. Ensure you are Super Admin.', 'error');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not save admin account. Ensure you are Super Admin.',
+        'error',
+      );
     }
   };
 
@@ -451,11 +469,24 @@ export const AdminManagementPanel: React.FC<{
                         <button
                           onClick={async () => {
                             try {
-                              await updateDoc(doc(db, 'admins', a.uid), { active: !a.active, updatedAt: new Date().toISOString() });
-                              await onLog('admin_toggled', 'admin', a.uid, `${a.email} set active=${!a.active}`);
+                              if (USE_CLOUD_FUNCTIONS) {
+                                await callSetAdminRoleClaim({
+                                  targetUid: a.uid,
+                                  role: a.active ? 'revoke' : a.role,
+                                  permissions: a.permissions,
+                                });
+                              } else {
+                                await updateDoc(doc(db, 'admins', a.uid), { active: !a.active, updatedAt: new Date().toISOString() });
+                                await onLog('admin_toggled', 'admin', a.uid, `${a.email} set active=${!a.active}`);
+                              }
                               onRefresh();
-                            } catch {
-                              showToast('Permission denied updating admin account. Ensure you are Super Admin and rules are published.', 'error');
+                            } catch (err) {
+                              showToast(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Permission denied updating admin account. Ensure you are Super Admin and rules are published.',
+                                'error',
+                              );
                             }
                           }}
                           className="text-[11px] font-semibold text-[#0B5ED7] hover:underline cursor-pointer"
@@ -485,8 +516,21 @@ export const GeneralSettingsPanel: React.FC<{
   onLog?: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast?: (text: string, type?: 'success' | 'info' | 'error') => void;
   onResetAllData?: () => Promise<void>;
-}> = ({ settings, onSaveSettings, adminEmail = '', onLog, showToast, onResetAllData }) => {
-  const [subTab, setSubTab] = useState<'general' | 'currency' | 'hero' | 'deals'>('general');
+  fbaEnabled?: boolean;
+  togglingFba?: boolean;
+  onToggleFba?: (next: boolean) => Promise<void>;
+}> = ({
+  settings,
+  onSaveSettings,
+  adminEmail = '',
+  onLog,
+  showToast,
+  onResetAllData,
+  fbaEnabled = false,
+  togglingFba = false,
+  onToggleFba,
+}) => {
+  const [subTab, setSubTab] = useState<'general' | 'footer' | 'fulfillment' | 'currency' | 'hero' | 'deals'>('general');
   const [draft, setDraft] = useState<GeneralSettingsConfig>(settings);
   const [saving, setSaving] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -532,6 +576,24 @@ export const GeneralSettingsPanel: React.FC<{
         </button>
         <button
           type="button"
+          onClick={() => setSubTab('fulfillment')}
+          className={`h-9 px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+            subTab === 'fulfillment' ? 'bg-[#0B5ED7] text-white' : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Truck className="w-3.5 h-3.5" /> Fulfillment
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('footer')}
+          className={`h-9 px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+            subTab === 'footer' ? 'bg-[#0B5ED7] text-white' : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <LayoutPanelTop className="w-3.5 h-3.5" /> Footer Settings
+        </button>
+        <button
+          type="button"
           onClick={() => setSubTab('currency')}
           className={`h-9 px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
             subTab === 'currency' ? 'bg-[#0B5ED7] text-white' : 'text-slate-600 hover:bg-slate-50'
@@ -559,6 +621,117 @@ export const GeneralSettingsPanel: React.FC<{
         </button>
       </div>
 
+      {subTab === 'fulfillment' && (
+        <div className="space-y-4">
+          <div>
+            <h1 className="font-display font-extrabold text-xl text-slate-900 flex items-center gap-2">
+              <Truck className="w-5 h-5 text-[#0B5ED7]" /> Fulfillment Settings (FBA / FBM)
+            </h1>
+            <p className="text-xs text-slate-500">
+              Control whether sellers and buyers can use AbbasiHub Fulfilled (FBA). Saved in Firestore <code>settings/websiteSettings</code>.
+            </p>
+          </div>
+
+          <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900">
+                  {fbaEnabled ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Lock className="w-4 h-4 text-amber-600" />
+                  )}
+                  <span>Enable AbbasiHub Fulfilled (FBA)</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                      fbaEnabled
+                        ? 'bg-blue-50 text-[#0B5ED7] border-blue-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {fbaEnabled ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        FBA ON — Sellers &amp; Buyers can use AbbasiHub Fulfilled
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        FBA LOCKED — Seller Fulfilled (FBM) Only
+                      </>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              {onToggleFba && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={fbaEnabled}
+                  aria-label="Enable AbbasiHub Fulfilled (FBA)"
+                  disabled={togglingFba}
+                  onClick={() => void onToggleFba(!fbaEnabled)}
+                  className={`h-9 px-4 rounded-xl text-xs font-extrabold inline-flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 shadow-2xs shrink-0 ${
+                    fbaEnabled
+                      ? 'bg-[#0B5ED7] hover:bg-[#094BB0] text-white'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white'
+                  }`}
+                >
+                  {togglingFba ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <span
+                      className={`w-8 h-4.5 rounded-full p-0.5 flex items-center transition-colors ${
+                        fbaEnabled ? 'bg-white/30 justify-end' : 'bg-white/25 justify-start'
+                      }`}
+                    >
+                      <span className="w-3.5 h-3.5 rounded-full bg-white shadow-xs" />
+                    </span>
+                  )}
+                  <span>{fbaEnabled ? 'ON (Click to Lock FBA)' : 'OFF (Click to Enable FBA)'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-1.5 text-xs">
+                <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                  <Package className="w-4 h-4 text-emerald-700" />
+                  Seller Fulfilled (FBM) — Active
+                </div>
+                <p className="text-emerald-800 leading-relaxed">
+                  Seller packs and ships orders directly using courier tracking. Always active by default. COD payments release net earnings to Seller Wallet when marked Delivered or Paid.
+                </p>
+              </div>
+              <div
+                className={`rounded-xl border p-4 space-y-1.5 text-xs ${
+                  fbaEnabled
+                    ? 'bg-blue-50/70 border-blue-200 text-[#0A3A82]'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  {fbaEnabled ? (
+                    <Truck className="w-4 h-4 text-[#0B5ED7]" />
+                  ) : (
+                    <Lock className="w-4 h-4 text-slate-500" />
+                  )}
+                  AbbasiHub Fulfilled (FBA) — {fbaEnabled ? 'Active' : 'Locked by Admin'}
+                </div>
+                <p className="leading-relaxed">
+                  {fbaEnabled
+                    ? 'Enabled: Sellers can choose AbbasiHub Fulfilled (FBA) on products, Buyers see the AbbasiHub Fulfilled badge, and AbbasiHub handles delivery and escrow payment settlement.'
+                    : 'Locked: Hidden/disabled for Sellers and Buyers. Products display "Seller Fulfilled" only, and FBA wallet escrow logic stays dormant until turned ON.'}
+                </p>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
       {subTab === 'currency' && (
         <CurrencyRatesSettingsCard onLog={safeLog} showToast={safeToast} />
       )}
@@ -569,6 +742,10 @@ export const GeneralSettingsPanel: React.FC<{
 
       {subTab === 'deals' && (
         <TodaysDealsManager adminEmail={adminEmail} onLog={safeLog} showToast={safeToast} />
+      )}
+
+      {subTab === 'footer' && (
+        <FooterSettingsPanel adminEmail={adminEmail} onLog={safeLog} showToast={safeToast} />
       )}
 
       {subTab === 'general' && (

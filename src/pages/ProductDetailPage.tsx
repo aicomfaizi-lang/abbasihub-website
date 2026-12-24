@@ -8,7 +8,6 @@ import {
   Heart,
   Lock,
   MapPin,
-  MessageCircle,
   Package,
   RotateCcw,
   ShieldCheck,
@@ -19,13 +18,16 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { db } from '../lib/firebase';
-import { buildWhatsAppOrderUrl, discountPercent, formatPrice } from '../data/catalog';
+import { discountPercent, formatPrice } from '../data/catalog';
 import { getEffectiveOrderStatus } from '../lib/orderTracking';
 import { MarketplaceOrder, ProductReview, SellerOrder } from '../types/marketplace';
 import { AmazonProductGallery } from '../components/AmazonProductGallery';
 import { getProductImages } from '../lib/productImages';
 import { ProductCard } from '../components/ProductCard';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { isDemoProductRecord } from '../data/demoCatalog';
+import { mergeCatalogReviews } from '../lib/demoModeHelpers';
+import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
 
 function extractBulletPoints(description: string): string[] {
   const clean = (description || '').trim();
@@ -60,18 +62,26 @@ export const ProductDetailPage: React.FC = () => {
     showToast,
     t,
     translateCat,
+    demoMode,
+    demoReviews,
+    fbaEnabled,
   } = useMarketplace();
 
   const product = products.find((p) => p.id === selectedProductId) || products[0];
   const seller = sellers.find((s) => s.sellerId === product?.sellerId);
   const isVerifiedSeller = seller?.status === 'approved' && !seller?.isBlocked;
+  const fulfillmentBadge = getFulfillmentBadgeMeta(product?.fulfillmentMode, fbaEnabled);
   const related = products
     .filter((p) => p.id !== product?.id && p.categoryId === product?.categoryId)
     .slice(0, 4);
 
   const [selectedVariant, setSelectedVariant] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
-  const [reviews, setReviews] = useState<ProductReview[]>([]);
+  const [liveReviewsState, setLiveReviewsState] = useState<ProductReview[]>([]);
+  const reviews = useMemo(
+    () => mergeCatalogReviews(liveReviewsState, demoReviews, demoMode, product?.id),
+    [demoMode, demoReviews, liveReviewsState, product?.id],
+  );
   const [buyerOrders, setBuyerOrders] = useState<MarketplaceOrder[]>([]);
   const [buyerSellerOrders, setBuyerSellerOrders] = useState<SellerOrder[]>([]);
   const [reviewRating, setReviewRating] = useState<number>(5);
@@ -91,10 +101,10 @@ export const ProductDetailPage: React.FC = () => {
         const list = snap.docs
           .map((d) => ({ ...(d.data() as ProductReview), id: d.id }))
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setReviews(list);
+        setLiveReviewsState(list);
       },
       () => {
-        setReviews([]);
+        setLiveReviewsState([]);
       },
     );
 
@@ -235,6 +245,10 @@ export const ProductDetailPage: React.FC = () => {
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDemoProductRecord(product)) {
+      showToast('Reviews on demo products are for display only.', 'info');
+      return;
+    }
     if (!firebaseUser) {
       navigate('login');
       return;
@@ -371,6 +385,10 @@ export const ProductDetailPage: React.FC = () => {
               <span className="text-slate-300" aria-hidden="true">|</span>
               <span className="text-emerald-700 font-semibold">
                 {stockCount > 0 ? `${t.inStock} (${stockCount})` : 'Out of Stock'}
+              </span>
+              <span className="text-slate-300" aria-hidden="true">|</span>
+              <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${fulfillmentBadge.className}`}>
+                {fulfillmentBadge.label}
               </span>
             </div>
 
@@ -532,7 +550,7 @@ export const ProductDetailPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Add to Cart (Yellow Pill) + Buy Now (Orange Pill) + WhatsApp */}
+            {/* Add to Cart + Buy Now */}
             <div className="space-y-2.5 pt-0.5">
               <button
                 type="button"
@@ -550,24 +568,14 @@ export const ProductDetailPage: React.FC = () => {
               >
                 {t.buyNow}
               </button>
-
-              <a
-                href={buildWhatsAppOrderUrl(
-                  `Assalam-o-Alaikum ABBASIHUB! I would like to order:\n• Product: ${product.title}\n• Option: ${selectedVariant || 'Standard'}\n• Qty: ${quantity}\n• Price: ${formatPrice(product.price * quantity, currency)}`,
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full h-9 rounded-full bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" />
-                {t.orderOnWhatsApp} (03168703692)
-              </a>
             </div>
 
             {/* Fulfillment Meta Table (Ships from, Sold by, Returns, Secure transaction) */}
             <div className="grid grid-cols-[84px_1fr] gap-y-2 text-xs pt-3 border-t border-slate-100">
               <span className="text-slate-500">Ships from</span>
-              <span className="text-slate-900 font-medium">AbbasiHub</span>
+              <span className="text-slate-900 font-medium">
+                {fulfillmentBadge.label}
+              </span>
 
               <span className="text-slate-500">Sold by</span>
               <div className="flex items-center gap-1 min-w-0">
@@ -827,6 +835,11 @@ export const ProductDetailPage: React.FC = () => {
                     </div>
                   </div>
                   <p className="text-sm text-slate-600">{rev.comment}</p>
+                  {rev.sellerReply && (
+                    <div className="mt-2 ml-3 pl-3 border-l-2 border-[#0B5ED7]/40 text-xs text-slate-600 bg-slate-50/70 rounded-r-lg py-1.5 pr-2.5">
+                      <span className="font-bold text-slate-800">Seller Reply:</span> {rev.sellerReply}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

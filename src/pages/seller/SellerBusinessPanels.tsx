@@ -85,10 +85,10 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
             <h1 className="font-display font-extrabold text-xl text-[#17233B]">
-              Sales Analytics
+              Sales &amp; Earnings
             </h1>
             <p className="text-xs text-[#758197] mt-0.5">
-              Revenue, commission, order volume, and top products for {dateRangeLabel}.
+              Gross sales, net earnings, commission, order volume, and top products for {dateRangeLabel}.
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5">

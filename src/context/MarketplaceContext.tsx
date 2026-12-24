@@ -29,10 +29,13 @@ import {
   generateIdempotencyKey,
   USE_CLOUD_FUNCTIONS,
 } from '../lib/secureBackend';
+import { notifyAdminNewSellerRequest } from '../lib/sellerNotifications';
 import {
   AccountRole,
   AppMode,
+  AppNotification,
   AppView,
+  BuyerAccountSection,
   CartItem,
   Category,
   CountryCode,
@@ -45,6 +48,7 @@ import {
   PaymentSettingsSection,
   Product,
   ProductReview,
+  SellerNavTab,
   SellerOrder,
   SellerStatus,
   SellerStore,
@@ -59,6 +63,11 @@ import {
   DEFAULT_PAYMENT_PUBLIC_CONFIG,
   sanitizePaymentPublicConfig,
 } from '../lib/paymentConfig';
+import {
+  FBA_STORAGE_KEY,
+  getFulfillmentWalletPolicy,
+  resolveEffectiveFulfillmentMode,
+} from '../lib/fulfillment';
 import { getStrings, translateCategory, UIStrings } from '../data/translations';
 import { AppStrings, getAppStrings } from '../i18n/appTranslations';
 import {
@@ -98,16 +107,40 @@ import {
 } from '../lib/offlineDb';
 import { deleteCurrentAccountPermanently } from '../lib/accountDeletion';
 import {
+  BUYER_MODE_VIEWS,
+  clearSavedActiveMode,
   getDefaultViewForRole,
   getInitialViewFromLocation,
   getRoleGuardRedirect,
+  getSavedActiveMode,
   pathToView,
   PrimaryRole,
   resolveSellerVisibility,
   resolveUserRoles,
+  saveActiveModePreference,
   syncBrowserUrl,
 } from '../lib/roleRouting';
 import { getBuyerWalletBalance } from '../lib/walletBalances';
+import {
+  DEMO_ORDERS,
+  DEMO_PRODUCTS,
+  DEMO_REVIEWS,
+  DEMO_SELLER_ORDERS,
+  DEMO_SELLERS,
+  isDemoProductRecord,
+  isDemoSellerRecord,
+} from '../data/demoCatalog';
+import {
+  ensureDemoCollectionsSeeded,
+  WEBSITE_SETTINGS_COLLECTION,
+  WEBSITE_SETTINGS_DOC_ID,
+} from '../lib/demoSync';
+import {
+  isDemoCartItem,
+  isDemoReviewRecord,
+  mergeCatalogProducts,
+  mergeCatalogSellers,
+} from '../lib/demoModeHelpers';
 
 export type NetworkStatus = 'online' | 'offline' | 'syncing' | 'synced';
 
@@ -127,9 +160,24 @@ interface MarketplaceContextValue {
   searchCategory: string;
   setSearchQuery: (q: string) => void;
   setSearchCategory: (cat: string) => void;
+  buyerAccountSection: BuyerAccountSection;
+  setBuyerAccountSection: (sec: BuyerAccountSection) => void;
+  sellerActiveTab: SellerNavTab;
+  setSellerActiveTab: (tab: SellerNavTab) => void;
+  openSellerTab: (tab: SellerNavTab) => void;
+  unreadNotificationsCount: number;
+  sellerPendingOrdersCount: number;
   navigate: (
     next: AppView,
-    opts?: { categoryId?: string; productId?: string; sellerId?: string; searchQuery?: string },
+    opts?: {
+      categoryId?: string;
+      productId?: string;
+      sellerId?: string;
+      searchQuery?: string;
+      authRole?: 'buyer' | 'seller';
+      accountSection?: BuyerAccountSection;
+      sellerTab?: SellerNavTab;
+    },
   ) => void;
   goBack: () => void;
 
@@ -173,7 +221,11 @@ interface MarketplaceContextValue {
   isAdmin: boolean;
   isSellerAccount: boolean;
   mySellerStore: SellerStore | null;
-  loginWithGoogle: () => Promise<void>;
+  authPortalRole: 'buyer' | 'seller';
+  setAuthPortalRole: (role: 'buyer' | 'seller') => void;
+  authErrorBanner: string | null;
+  setAuthErrorBanner: (msg: string | null) => void;
+  loginWithGoogle: (portalRole?: 'buyer' | 'seller', intent?: 'login' | 'signup') => Promise<void>;
   requestRoleRedirectOnNextLogin: () => void;
   updateUserProfile: (
     updates: Partial<Pick<UserProfile, 'displayName' | 'phone' | 'city' | 'address' | 'postalCode' | 'photoURL'>>,
@@ -185,10 +237,18 @@ interface MarketplaceContextValue {
   categories: Category[];
   sellers: SellerStore[];
   products: Product[];
+  demoSellers: SellerStore[];
+  demoProducts: Product[];
+  demoReviews: ProductReview[];
+  demoOrders: MarketplaceOrder[];
+  demoSellerOrders: SellerOrder[];
+  demoSessionOrders: MarketplaceOrder[];
   catalogLoading: boolean;
   usingSampleCatalog: boolean;
   demoMode: boolean;
   setDemoMode: (enabled: boolean) => Promise<void>;
+  fbaEnabled: boolean;
+  setFbaEnabled: (enabled: boolean) => Promise<void>;
   refreshCatalog: () => Promise<void>;
   seedStarterCatalog: () => Promise<void>;
 
@@ -266,19 +326,11 @@ const SAMPLE_PRODUCT_IDS = new Set(INITIAL_PRODUCTS.map((p) => p.id));
 const SAMPLE_SELLER_IDS = new Set(INITIAL_SELLERS.map((s) => s.sellerId));
 
 function isDummyProduct(p: Product): boolean {
-  return (
-    Boolean(p.isSample) ||
-    SAMPLE_PRODUCT_IDS.has(p.id) ||
-    (p.ownerId || '').startsWith('system-seller-')
-  );
+  return isDemoProductRecord(p) || SAMPLE_PRODUCT_IDS.has(p.id);
 }
 
 function isDummySeller(s: SellerStore): boolean {
-  return (
-    Boolean(s.isSample) ||
-    SAMPLE_SELLER_IDS.has(s.sellerId) ||
-    (s.ownerId || '').startsWith('system-seller-')
-  );
+  return isDemoSellerRecord(s) || SAMPLE_SELLER_IDS.has(s.sellerId);
 }
 
 function formatFriendlyFirestoreError(err: unknown, fallback: string): string {
@@ -305,10 +357,18 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const viewRef = useRef<AppView>(view);
   const historyRef = useRef<AppView[]>([]);
   const pendingLoginRedirectRef = useRef<boolean>(false);
+  const pendingGoogleAuthRef = useRef<{ portalRole: 'buyer' | 'seller'; intent: 'login' | 'signup' } | null>(null);
   const lastGuardToastRef = useRef<{ msg: string; ts: number }>({ msg: '', ts: 0 });
-  const [activeMode, setActiveMode] = useState<AppMode>(() =>
-    getInitialViewFromLocation() === 'seller-dashboard' ? 'seller' : 'buyer',
-  );
+  const [authPortalRole, setAuthPortalRole] = useState<'buyer' | 'seller'>('buyer');
+  const [authErrorBanner, setAuthErrorBanner] = useState<string | null>(null);
+  const [buyerAccountSection, setBuyerAccountSection] = useState<BuyerAccountSection>('menu');
+  const [sellerActiveTab, setSellerActiveTab] = useState<SellerNavTab>('overview');
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [sellerPendingOrdersCount, setSellerPendingOrdersCount] = useState(0);
+  const [activeMode, setActiveMode] = useState<AppMode>(() => {
+    if (getInitialViewFromLocation() === 'seller-dashboard') return 'seller';
+    return getSavedActiveMode() || 'buyer';
+  });
 
   useEffect(() => {
     viewRef.current = view;
@@ -557,6 +617,12 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [authReady, setAuthReady] = useState(false);
 
   const [demoMode, setDemoModeState] = useState<boolean>(false);
+  const [fbaEnabled, setFbaEnabledState] = useState<boolean>(false);
+  const [demoSellersState, setDemoSellersState] = useState<SellerStore[]>(DEMO_SELLERS);
+  const [demoProductsState, setDemoProductsState] = useState<Product[]>(DEMO_PRODUCTS);
+  const [demoReviewsState, setDemoReviewsState] = useState<ProductReview[]>(DEMO_REVIEWS);
+  const [demoOrdersState, setDemoOrdersState] = useState<MarketplaceOrder[]>(DEMO_ORDERS);
+  const [demoSessionOrders, setDemoSessionOrders] = useState<MarketplaceOrder[]>([]);
 
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [rawSellers, setRawSellers] = useState<SellerStore[]>([]);
@@ -669,19 +735,26 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   ]);
 
   const isAdmin = useMemo(() => Boolean(firebaseUser) && roles.includes('super_admin'), [firebaseUser, roles]);
-  const hasBuyerRole = useMemo(() => !firebaseUser || roles.includes('buyer'), [firebaseUser, roles]);
-  const hasSellerRole = useMemo(
+  const isSellerAccount = useMemo(
     () => Boolean(firebaseUser) && !isAdmin && roles.includes('seller'),
     [firebaseUser, isAdmin, roles],
   );
+  const hasBuyerRole = useMemo(
+    () => !firebaseUser || (!isAdmin && roles.includes('buyer')),
+    [firebaseUser, isAdmin, roles],
+  );
+  const hasSellerRole = useMemo(
+    () => Boolean(firebaseUser) && !isAdmin && sellerVisibility.isSellerApproved,
+    [firebaseUser, isAdmin, sellerVisibility.isSellerApproved],
+  );
   const sellerStatus: SellerStatus = isAdmin ? 'none' : sellerVisibility.sellerStatus;
-  const isDualRole = useMemo(() => hasBuyerRole && hasSellerRole, [hasBuyerRole, hasSellerRole]);
-  const isSellerAccount = hasSellerRole;
+  const isDualRole = false;
 
   const primaryRole = useMemo<PrimaryRole>(() => {
     if (isAdmin) return 'super_admin';
+    if (isSellerAccount) return 'seller';
     return 'buyer';
-  }, [isAdmin]);
+  }, [isAdmin, isSellerAccount]);
 
   const showGuardToastOnce = useCallback(
     (msg: string) => {
@@ -698,10 +771,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const navigate = useCallback(
     (
       next: AppView,
-      opts?: { categoryId?: string; productId?: string; sellerId?: string; searchQuery?: string },
+      opts?: {
+        categoryId?: string;
+        productId?: string;
+        sellerId?: string;
+        searchQuery?: string;
+        authRole?: 'buyer' | 'seller';
+        accountSection?: BuyerAccountSection;
+        sellerTab?: SellerNavTab;
+      },
     ) => {
-      // Enforce role guards on every navigation attempt
-      const guard = getRoleGuardRedirect(next, roles, Boolean(firebaseUser));
+      if (opts?.authRole) {
+        setAuthPortalRole(opts.authRole);
+        setAuthErrorBanner(null);
+      }
+      // Enforce strict single-role guards on every navigation attempt
+      const guard = getRoleGuardRedirect(next, roles, Boolean(firebaseUser), sellerVisibility.isSellerApproved);
       if (guard) {
         showGuardToastOnce(guard.message);
         setView(guard.redirectTo);
@@ -709,10 +794,18 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      if (next === 'seller-dashboard' && roles.includes('seller')) {
+      if (next === 'account') {
+        setBuyerAccountSection(opts?.accountSection ?? 'menu');
+      }
+      if (next === 'seller-dashboard') {
+        setSellerActiveTab(opts?.sellerTab ?? 'overview');
+      }
+      if (next === 'seller-dashboard' && sellerVisibility.isSellerApproved) {
         setActiveMode('seller');
-      } else if (next !== 'seller-dashboard' && next !== 'settings' && next !== 'seller-store' && !roles.includes('super_admin')) {
+        saveActiveModePreference('seller', firebaseUser?.uid);
+      } else if (BUYER_MODE_VIEWS.has(next)) {
         setActiveMode('buyer');
+        saveActiveModePreference('buyer', firebaseUser?.uid);
       }
       if (opts?.categoryId !== undefined) setSelectedCategoryId(opts.categoryId);
       if (opts?.productId !== undefined) {
@@ -731,7 +824,30 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       syncBrowserUrl(next, false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [firebaseUser, roles, showGuardToastOnce],
+    [firebaseUser, roles, sellerVisibility.isSellerApproved, showGuardToastOnce],
+  );
+
+  const openSellerTab = useCallback(
+    (nextTab: SellerNavTab) => {
+      if (!firebaseUser) {
+        navigate('login', { authRole: 'seller' });
+        return;
+      }
+      if (!sellerVisibility.isSellerApproved) {
+        navigate('seller-onboarding');
+        return;
+      }
+      setSellerActiveTab(nextTab);
+      setActiveMode('seller');
+      saveActiveModePreference('seller', firebaseUser.uid);
+      if (viewRef.current !== 'seller-dashboard') {
+        historyRef.current = [...historyRef.current, viewRef.current].slice(-20);
+        setView('seller-dashboard');
+        syncBrowserUrl('seller-dashboard', false);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [firebaseUser, navigate, sellerVisibility.isSellerApproved],
   );
 
   const switchMode = useCallback(
@@ -742,44 +858,69 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         syncBrowserUrl('admin-dashboard', true);
         return;
       }
-      if (mode === 'seller') {
-        if (!hasSellerRole) {
-          navigate('seller-onboarding');
-          return;
-        }
-        setActiveMode('seller');
-        setView('seller-dashboard');
-        syncBrowserUrl('seller-dashboard', false);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      } else {
+      if (mode === 'buyer') {
         setActiveMode('buyer');
+        saveActiveModePreference('buyer', firebaseUser?.uid);
+        setBuyerAccountSection('menu');
         setView('home');
         syncBrowserUrl('home', false);
         window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast('Switched to Buyer Mode', 'info');
+        return;
+      }
+      if (!firebaseUser) {
+        navigate('login', { authRole: 'seller' });
+        return;
+      }
+      if (sellerVisibility.isSellerApproved) {
+        setActiveMode('seller');
+        setSellerActiveTab('overview');
+        saveActiveModePreference('seller', firebaseUser.uid);
+        setView('seller-dashboard');
+        syncBrowserUrl('seller-dashboard', false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast('Switched to Seller Mode', 'info');
+        return;
+      }
+      // Buyer not yet approved as seller: route to Seller Onboarding / Application status without logging out
+      setActiveMode('buyer');
+      saveActiveModePreference('buyer', firebaseUser.uid);
+      setView('seller-onboarding');
+      syncBrowserUrl('seller-onboarding', false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (sellerVisibility.sellerStatus === 'pending') {
+        showToast('Your seller application is pending Admin approval.', 'info');
       }
     },
-    [hasSellerRole, isAdmin, navigate, showGuardToastOnce],
+    [firebaseUser, isAdmin, navigate, sellerVisibility.isSellerApproved, sellerVisibility.sellerStatus, showGuardToastOnce, showToast],
   );
 
   const goBack = useCallback(() => {
     const stack = historyRef.current;
-    let target: AppView = getDefaultViewForRole(firebaseUser ? primaryRole : 'buyer');
+    let target: AppView = getDefaultViewForRole(firebaseUser ? primaryRole : 'buyer', activeMode);
     if (stack.length > 0) {
       const prev = stack[stack.length - 1];
       historyRef.current = stack.slice(0, -1);
-      const guard = getRoleGuardRedirect(prev, roles, Boolean(firebaseUser));
+      const guard = getRoleGuardRedirect(prev, roles, Boolean(firebaseUser), sellerVisibility.isSellerApproved);
       target = guard ? guard.redirectTo : prev;
+    }
+    if (target === 'seller-dashboard' && sellerVisibility.isSellerApproved) {
+      setActiveMode('seller');
+      saveActiveModePreference('seller', firebaseUser?.uid);
+    } else if (BUYER_MODE_VIEWS.has(target)) {
+      setActiveMode('buyer');
+      saveActiveModePreference('buyer', firebaseUser?.uid);
     }
     setView(target);
     syncBrowserUrl(target, false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [firebaseUser, roles]);
+  }, [activeMode, firebaseUser, primaryRole, roles, sellerVisibility.isSellerApproved]);
 
   // Listen to browser Back/Forward buttons and enforce role guard
   useEffect(() => {
     const onPopState = () => {
       const next = pathToView(window.location.pathname);
-      const guard = getRoleGuardRedirect(next, roles, Boolean(firebaseUser));
+      const guard = getRoleGuardRedirect(next, roles, Boolean(firebaseUser), sellerVisibility.isSellerApproved);
       if (guard) {
         showGuardToastOnce(guard.message);
         setView(guard.redirectTo);
@@ -787,25 +928,34 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return;
       }
       setView(next);
-      if (next === 'seller-dashboard') setActiveMode('seller');
-      else if (next !== 'seller-store' && next !== 'settings') setActiveMode('buyer');
+      if (next === 'seller-dashboard' && sellerVisibility.isSellerApproved) {
+        setActiveMode('seller');
+        saveActiveModePreference('seller', firebaseUser?.uid);
+      } else if (BUYER_MODE_VIEWS.has(next)) {
+        setActiveMode('buyer');
+        saveActiveModePreference('buyer', firebaseUser?.uid);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [firebaseUser, roles, showGuardToastOnce]);
+  }, [firebaseUser, roles, sellerVisibility.isSellerApproved, showGuardToastOnce]);
 
   // Global reactive route guard once auth & role have loaded
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
-    const guard = getRoleGuardRedirect(view, roles, true);
+    const guard = getRoleGuardRedirect(view, roles, true, sellerVisibility.isSellerApproved);
     if (guard) {
       showGuardToastOnce(guard.message);
       setView(guard.redirectTo);
       syncBrowserUrl(guard.redirectTo, true);
+      if (guard.redirectTo === 'home' || BUYER_MODE_VIEWS.has(guard.redirectTo)) {
+        setActiveMode('buyer');
+        saveActiveModePreference('buyer', firebaseUser.uid);
+      }
     }
-  }, [authReady, firebaseUser, roles, view, showGuardToastOnce]);
+  }, [authReady, firebaseUser, roles, sellerVisibility.isSellerApproved, view, showGuardToastOnce]);
 
-  // Keep buyer cart/wishlist/compare completely empty ONLY for Super Admin accounts
+  // Keep buyer cart/wishlist/compare empty strictly for Super Admin (sellers can switch to Buyer Mode and shop)
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
     if (isAdmin) {
@@ -815,6 +965,46 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setQuickViewProduct(null);
     }
   }, [authReady, firebaseUser, isAdmin]);
+
+  // Live notification & seller pending orders badges for role-based bottom navigation
+  useEffect(() => {
+    if (!firebaseUser || isAdmin) {
+      setUnreadNotificationsCount(0);
+      setSellerPendingOrdersCount(0);
+      return;
+    }
+
+    const unsubNotifs = onSnapshot(
+      query(collection(db, 'notifications'), where('recipientId', '==', firebaseUser.uid), limit(30)),
+      (snap) => {
+        const unread = snap.docs.filter((d) => (d.data() as AppNotification).read !== true).length;
+        setUnreadNotificationsCount(unread);
+      },
+      () => setUnreadNotificationsCount(0),
+    );
+
+    let unsubSellerOrders: (() => void) | undefined;
+    if (sellerVisibility.isSellerApproved) {
+      unsubSellerOrders = onSnapshot(
+        query(collection(db, 'sellerOrders'), where('sellerOwnerId', '==', firebaseUser.uid), limit(80)),
+        (snap) => {
+          const pending = snap.docs.filter((d) => {
+            const st = (d.data() as SellerOrder).fulfillmentStatus;
+            return st === 'pending' || st === 'placed';
+          }).length;
+          setSellerPendingOrdersCount(pending);
+        },
+        () => setSellerPendingOrdersCount(0),
+      );
+    } else {
+      setSellerPendingOrdersCount(0);
+    }
+
+    return () => {
+      unsubNotifs();
+      if (unsubSellerOrders) unsubSellerOrders();
+    };
+  }, [firebaseUser, isAdmin, sellerVisibility.isSellerApproved]);
 
   // Hydrate cached catalog, cart, recently viewed, and sync metadata from IndexedDB immediately
   useEffect(() => {
@@ -843,15 +1033,101 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, []);
 
-  // Demo Mode is permanently disabled so only real Firestore data is displayed
+  // Live-sync global Demo Mode & FBA Lock toggle from Firestore settings/websiteSettings
   useEffect(() => {
-    setDemoModeState(false);
-    try {
-      localStorage.setItem(DEMO_MODE_STORAGE_KEY, 'off');
-    } catch {
-      // ignore storage errors
-    }
+    const unsubSettings = onSnapshot(
+      doc(db, WEBSITE_SETTINGS_COLLECTION, WEBSITE_SETTINGS_DOC_ID),
+      (snap) => {
+        const data = snap.exists()
+          ? (snap.data() as { demoMode?: boolean; fbaEnabled?: boolean })
+          : {};
+        const nextDemo = Boolean(data.demoMode);
+        const nextFba = Boolean(data.fbaEnabled);
+        setDemoModeState(nextDemo);
+        setFbaEnabledState(nextFba);
+        try {
+          localStorage.setItem(DEMO_MODE_STORAGE_KEY, nextDemo ? 'on' : 'off');
+          localStorage.setItem(FBA_STORAGE_KEY, nextFba ? 'on' : 'off');
+        } catch {
+          // ignore storage errors
+        }
+      },
+      () => {
+        try {
+          const cached = localStorage.getItem(DEMO_MODE_STORAGE_KEY);
+          setDemoModeState(cached === 'on');
+          setFbaEnabledState(localStorage.getItem(FBA_STORAGE_KEY) === 'on');
+        } catch {
+          setDemoModeState(false);
+          setFbaEnabledState(false);
+        }
+      },
+    );
+    return () => unsubSettings();
   }, []);
+
+  // Load dedicated demo collections ONLY when Demo Mode is ON (fallback to static demoCatalog if rules/seeding pending)
+  useEffect(() => {
+    if (!demoMode) {
+      setDemoSessionOrders([]);
+      return;
+    }
+
+    const unsubDemoSellers = onSnapshot(
+      query(collection(db, 'demoSellers'), limit(20)),
+      (snap) => {
+        if (!snap.empty) {
+          setDemoSellersState(snap.docs.map((d) => ({ ...(d.data() as SellerStore), isSample: true })));
+        } else {
+          setDemoSellersState(DEMO_SELLERS);
+        }
+      },
+      () => setDemoSellersState(DEMO_SELLERS),
+    );
+
+    const unsubDemoProducts = onSnapshot(
+      query(collection(db, 'demoProducts'), limit(60)),
+      (snap) => {
+        if (!snap.empty) {
+          setDemoProductsState(snap.docs.map((d) => ({ ...(d.data() as Product), isSample: true })));
+        } else {
+          setDemoProductsState(DEMO_PRODUCTS);
+        }
+      },
+      () => setDemoProductsState(DEMO_PRODUCTS),
+    );
+
+    const unsubDemoReviews = onSnapshot(
+      query(collection(db, 'demoReviews'), limit(200)),
+      (snap) => {
+        if (!snap.empty) {
+          setDemoReviewsState(snap.docs.map((d) => ({ ...(d.data() as ProductReview), isDemo: true })));
+        } else {
+          setDemoReviewsState(DEMO_REVIEWS);
+        }
+      },
+      () => setDemoReviewsState(DEMO_REVIEWS),
+    );
+
+    const unsubDemoOrders = onSnapshot(
+      query(collection(db, 'demoOrders'), limit(50)),
+      (snap) => {
+        if (!snap.empty) {
+          setDemoOrdersState(snap.docs.map((d) => ({ ...(d.data() as MarketplaceOrder), isDemo: true })));
+        } else {
+          setDemoOrdersState(DEMO_ORDERS);
+        }
+      },
+      () => setDemoOrdersState(DEMO_ORDERS),
+    );
+
+    return () => {
+      unsubDemoSellers();
+      unsubDemoProducts();
+      unsubDemoReviews();
+      unsubDemoOrders();
+    };
+  }, [demoMode]);
 
   // Live-sync dynamic Payment Settings from Firestore paymentSettings/public & config/payments
   useEffect(() => {
@@ -1008,28 +1284,74 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     void refreshCatalog();
   }, [refreshCatalog]);
 
+  const activeDemoSellers = useMemo(
+    () => (demoMode ? demoSellersState.filter((s) => s.status === 'approved' && !s.isBlocked) : []),
+    [demoMode, demoSellersState],
+  );
+
+  const activeDemoProducts = useMemo(
+    () =>
+      demoMode
+        ? demoProductsState.filter(
+            (p) =>
+              p.status === 'active' &&
+              p.moderationStatus !== 'rejected' &&
+              p.moderationStatus !== 'suspended',
+          )
+        : [],
+    [demoMode, demoProductsState],
+  );
+
+  const activeDemoReviews = useMemo(
+    () => (demoMode ? demoReviewsState : []),
+    [demoMode, demoReviewsState],
+  );
+
   const sellers = useMemo(() => {
-    return rawSellers.filter((s) => !isDummySeller(s));
-  }, [rawSellers]);
+    const real = rawSellers.filter((s) => !isDummySeller(s));
+    return mergeCatalogSellers(real, activeDemoSellers, demoMode);
+  }, [activeDemoSellers, demoMode, rawSellers]);
 
   const reviewStatsByProduct = useMemo(() => {
     const map = new Map<string, { sum: number; count: number }>();
     for (const r of liveReviews) {
+      if (isDemoReviewRecord(r)) continue;
       if (!r.productId || typeof r.rating !== 'number') continue;
       const cur = map.get(r.productId) || { sum: 0, count: 0 };
       cur.sum += r.rating;
       cur.count += 1;
       map.set(r.productId, cur);
     }
+    if (demoMode) {
+      for (const r of activeDemoReviews) {
+        if (!r.productId || typeof r.rating !== 'number') continue;
+        const cur = map.get(r.productId) || { sum: 0, count: 0 };
+        cur.sum += r.rating;
+        cur.count += 1;
+        map.set(r.productId, cur);
+      }
+    }
     return map;
-  }, [liveReviews]);
+  }, [activeDemoReviews, demoMode, liveReviews]);
 
   const products = useMemo(() => {
     const real = rawProducts.filter((p) => !isDummyProduct(p));
-    return real.map((p) => {
+    const combined = mergeCatalogProducts(real, activeDemoProducts, demoMode);
+    return combined.map((p) => {
       const normalizedImages = getProductImages(p);
       const mainImage = normalizedImages[0] || p.imageUrl;
       const stats = reviewStatsByProduct.get(p.id);
+      const isDemoProd = isDemoProductRecord(p);
+      if (isDemoProd) {
+        const count = stats?.count ?? (p.reviewCount || 0);
+        const avg = stats && stats.count > 0 ? Number((stats.sum / stats.count).toFixed(1)) : p.rating || 0;
+        return {
+          ...p,
+          ...(normalizedImages.length > 0 ? { images: normalizedImages, imageUrl: mainImage } : {}),
+          rating: avg,
+          reviewCount: count,
+        };
+      }
       const baseCount = p.reviewCount || 0;
       const baseRating = baseCount > 0 ? (p.rating || 0) : 0;
       if (stats && stats.count > 0) {
@@ -1049,7 +1371,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         reviewCount: baseCount,
       };
     });
-  }, [rawProducts, reviewStatsByProduct]);
+  }, [activeDemoProducts, demoMode, rawProducts, reviewStatsByProduct]);
 
   const usingSampleCatalog = false;
 
@@ -1062,13 +1384,19 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const now = new Date().toISOString();
       try {
         await setDoc(
-          doc(db, 'config', 'marketplace'),
+          doc(db, WEBSITE_SETTINGS_COLLECTION, WEBSITE_SETTINGS_DOC_ID),
           {
             demoMode: enabled,
             updatedAt: now,
+            updatedBy: firebaseUser?.email || '',
           },
           { merge: true },
         );
+        if (enabled) {
+          await ensureDemoCollectionsSeeded().catch((seedErr) => {
+            console.warn('Demo collections seed warning:', seedErr);
+          });
+        }
         setDemoModeState(enabled);
         try {
           localStorage.setItem(DEMO_MODE_STORAGE_KEY, enabled ? 'on' : 'off');
@@ -1077,17 +1405,83 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
         showToast(
           enabled
-            ? 'Demo Mode ON — dummy products are now shown.'
-            : 'Demo Mode OFF — showing only real seller products.',
+            ? 'Demo Mode ON - Showing Demo Data'
+            : 'Demo Mode OFF - Showing Real Data Only',
           'success',
         );
       } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'permission-denied') {
+          // Allow instant local preview while reminding admin to publish updated firestore.rules
+          setDemoModeState(enabled);
+          try {
+            localStorage.setItem(DEMO_MODE_STORAGE_KEY, enabled ? 'on' : 'off');
+          } catch {
+            // ignore storage errors
+          }
+          showToast(
+            enabled
+              ? 'Demo Mode ON locally (publish updated firestore.rules to save settings/websiteSettings).'
+              : 'Demo Mode OFF locally (publish updated firestore.rules to save settings/websiteSettings).',
+            'info',
+          );
+          return;
+        }
         const msg = formatFriendlyFirestoreError(err, 'Failed to update Demo Mode setting.');
         showToast(msg, 'error');
         throw new Error(msg);
       }
     },
-    [isAdmin, showToast],
+    [firebaseUser?.email, isAdmin, showToast],
+  );
+
+  const setFbaEnabled = useCallback(
+    async (enabled: boolean) => {
+      if (!isAdmin) {
+        showToast('Only Admin can change AbbasiHub Fulfilled (FBA) settings.', 'error');
+        return;
+      }
+      const now = new Date().toISOString();
+      try {
+        await setDoc(
+          doc(db, WEBSITE_SETTINGS_COLLECTION, WEBSITE_SETTINGS_DOC_ID),
+          {
+            fbaEnabled: enabled,
+            updatedAt: now,
+            updatedBy: firebaseUser?.email || '',
+          },
+          { merge: true },
+        );
+        await setDoc(
+          doc(db, 'config', 'generalSettings'),
+          {
+            fbaEnabled: enabled,
+            updatedAt: now,
+          },
+          { merge: true },
+        ).catch(() => {});
+        setFbaEnabledState(enabled);
+        try {
+          localStorage.setItem(FBA_STORAGE_KEY, enabled ? 'on' : 'off');
+        } catch {
+          // ignore storage errors
+        }
+        showToast(
+          enabled
+            ? 'AbbasiHub Fulfilled (FBA) ENABLED for sellers and buyers.'
+            : 'AbbasiHub Fulfilled (FBA) LOCKED — Seller Fulfilled (FBM) only.',
+          'success',
+        );
+      } catch (err) {
+        const msg = formatFriendlyFirestoreError(err, 'Failed to update FBA fulfillment setting.');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+    },
+    [firebaseUser?.email, isAdmin, showToast],
   );
 
   const loadAdminPaymentSecrets = useCallback(async (): Promise<PaymentGatewaySecretConfig> => {
@@ -1250,11 +1644,17 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           setHasAdminClaim(hasSuperAdminClaim || hasDelegatedAdminClaim);
           setIsAdminDoc(activeAdminDoc);
 
+          const googleIntent = pendingGoogleAuthRef.current;
+          pendingGoogleAuthRef.current = null;
+
           const verifiedAdminEmail =
             Boolean(user.emailVerified) && isSuperAdminEmail(user.email);
           let profileRole: UserProfile['role'] | null = null;
+          let existingProf: UserProfile | null = null;
+
           if (snap.exists()) {
             const prof = snap.data() as UserProfile;
+            existingProf = prof;
             setUserProfile(prof);
             profileRole = prof.role;
             // Restore saved language/currency/country from Firestore if user hasn't picked locally this session
@@ -1269,13 +1669,14 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               setCountryState(prof.country);
             }
           } else {
+            const chosenSingleRole: 'buyer' | 'seller' =
+              googleIntent?.portalRole === 'seller' ? 'seller' : 'buyer';
             const newProfile: UserProfile = {
               uid: user.uid,
               displayName: user.displayName || 'ABBASIHUB User',
               email: user.email || '',
-              // Client profile creation never assigns privileged admin roles; custom claims/server govern admin access.
-              role: 'buyer',
-              roles: ['buyer'],
+              // Strict 1 Email = 1 Role Forever: single role string, never an array.
+              role: chosenSingleRole,
               isSeller: false,
               sellerStatus: 'none',
               pendingSeller: false,
@@ -1286,12 +1687,20 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               updatedAt: now,
             };
             await setDoc(userRef, newProfile);
+            existingProf = newProfile;
             setUserProfile(newProfile);
-            profileRole = 'buyer';
+            profileRole = chosenSingleRole;
+            if (chosenSingleRole === 'seller') {
+              void notifyAdminNewSellerRequest({
+                uid: user.uid,
+                sellerName: user.displayName || user.email || 'New Seller',
+                sellerEmail: user.email || '',
+                source: 'google_signup',
+              });
+            }
           }
 
-          const loadedProf = snap.exists() ? (snap.data() as UserProfile) : null;
-          const existingProfRoles: AccountRole[] | null = loadedProf ? loadedProf.roles || null : ['buyer'];
+          const existingProfRoles: AccountRole[] | null = existingProf ? existingProf.roles || null : null;
 
           // Load seller store if user owns one (skip for Super Admin)
           const prelimRoles = resolveUserRoles({
@@ -1302,12 +1711,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             isKnownSuperAdminEmail: isSuperAdminEmail(user.email),
             profileRole,
             profileRoles: existingProfRoles,
-            isSeller: loadedProf ? loadedProf.isSeller : false,
-            sellerStatus: loadedProf ? loadedProf.sellerStatus : 'none',
-            pendingSeller: loadedProf ? loadedProf.pendingSeller : false,
+            isSeller: existingProf ? existingProf.isSeller : false,
+            sellerStatus: existingProf ? existingProf.sellerStatus : 'none',
+            pendingSeller: existingProf ? existingProf.pendingSeller : false,
             ownsApprovedSellerStore: false,
           });
 
+          let ownsAnySellerStore = false;
           let ownsApprovedSeller = false;
           if (!prelimRoles.includes('super_admin')) {
             const sSnap = await getDocs(
@@ -1316,6 +1726,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             if (!sSnap.empty) {
               const store = sSnap.docs[0].data() as SellerStore;
               setMySellerStore(store);
+              ownsAnySellerStore = true;
               ownsApprovedSeller = store.status === 'approved';
             } else {
               setMySellerStore(null);
@@ -1332,40 +1743,122 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             isKnownSuperAdminEmail: isSuperAdminEmail(user.email),
             profileRole,
             profileRoles: existingProfRoles,
-            isSeller: loadedProf ? loadedProf.isSeller : false,
-            sellerStatus: loadedProf ? loadedProf.sellerStatus : 'none',
-            pendingSeller: loadedProf ? loadedProf.pendingSeller : false,
+            isSeller: existingProf ? existingProf.isSeller : false,
+            sellerStatus: existingProf ? existingProf.sellerStatus : 'none',
+            pendingSeller: existingProf ? existingProf.pendingSeller : false,
             ownsApprovedSellerStore: ownsApprovedSeller,
           });
-          const resolvedPrimary: PrimaryRole = resolvedRoles.includes('super_admin') ? 'super_admin' : 'buyer';
+          const resolvedPrimary: PrimaryRole = resolvedRoles.includes('super_admin')
+            ? 'super_admin'
+            : resolvedRoles.includes('seller')
+              ? 'seller'
+              : 'buyer';
 
-          // Role-based redirect after login: Super Admin -> /admin ONLY; Buyer / Dual-Role -> Buyer Mode (/) by default
-          const targetByRole = getDefaultViewForRole(resolvedPrimary, 'buyer');
+          const isApprovedSellerUser =
+            ownsApprovedSeller ||
+            (existingProf?.isSeller === true && existingProf?.sellerStatus === 'approved');
+
+          // Enforce Seller authorization on Google Seller Login while allowing authorized sellers to sign in as Buyer
+          if (googleIntent && resolvedPrimary !== 'super_admin') {
+            if (googleIntent.portalRole === 'seller' && resolvedPrimary === 'buyer') {
+              const msg =
+                'This email is registered as a Buyer. Login as Buyer and use Become a Seller, or sign up with a Seller account.';
+              pendingLoginRedirectRef.current = false;
+              setAuthErrorBanner(msg);
+              showGuardToastOnce(msg);
+              await signOut(auth);
+              setFirebaseUser(null);
+              setUserProfile(null);
+              setMySellerStore(null);
+              setAuthReady(true);
+              return;
+            }
+            setAuthErrorBanner(null);
+            showToast('Signed in to ABBASIHUB', 'success');
+          }
+
+          const hasSubmittedSellerSetup =
+            ownsAnySellerStore ||
+            existingProf?.isSeller === true ||
+            existingProf?.sellerStatus === 'approved' ||
+            existingProf?.sellerStatus === 'pending' ||
+            existingProf?.pendingSeller === true;
+          const savedMode = getSavedActiveMode(user.uid);
+          const resolvedInitialMode: AppMode =
+            resolvedPrimary === 'super_admin'
+              ? 'buyer'
+              : googleIntent?.portalRole === 'buyer'
+                ? 'buyer'
+                : googleIntent?.portalRole === 'seller' && isApprovedSellerUser
+                  ? 'seller'
+                  : isApprovedSellerUser && savedMode === 'seller'
+                    ? 'seller'
+                    : isApprovedSellerUser && !savedMode && resolvedPrimary === 'seller'
+                      ? 'seller'
+                      : 'buyer';
+
+          const targetByRole: AppView =
+            resolvedPrimary === 'super_admin'
+              ? 'admin-dashboard'
+              : resolvedPrimary === 'seller'
+                ? isApprovedSellerUser
+                  ? resolvedInitialMode === 'seller'
+                    ? 'seller-dashboard'
+                    : 'home'
+                  : hasSubmittedSellerSetup
+                    ? 'seller-onboarding'
+                    : 'seller-onboarding'
+                : 'home';
+
           if (pendingLoginRedirectRef.current) {
             pendingLoginRedirectRef.current = false;
             historyRef.current = [];
-            setActiveMode('buyer');
+            setActiveMode(resolvedInitialMode);
+            if (resolvedPrimary !== 'super_admin') {
+              saveActiveModePreference(resolvedInitialMode, user.uid);
+            }
             setView(targetByRole);
             syncBrowserUrl(targetByRole, true);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } else {
-            const guard = getRoleGuardRedirect(viewRef.current, resolvedRoles, true);
+            const guard = getRoleGuardRedirect(viewRef.current, resolvedRoles, true, ownsApprovedSeller);
             if (guard) {
               showGuardToastOnce(guard.message);
               historyRef.current = [];
-              setActiveMode('buyer');
+              const nextMode: AppMode =
+                guard.redirectTo === 'seller-dashboard' && isApprovedSellerUser ? 'seller' : 'buyer';
+              setActiveMode(nextMode);
+              if (resolvedPrimary !== 'super_admin') {
+                saveActiveModePreference(nextMode, user.uid);
+              }
               setView(guard.redirectTo);
               syncBrowserUrl(guard.redirectTo, true);
               window.scrollTo({ top: 0, behavior: 'smooth' });
-            } else if (viewRef.current === 'seller-dashboard' && resolvedRoles.includes('seller')) {
+            } else if (viewRef.current === 'seller-dashboard' && isApprovedSellerUser) {
               setActiveMode('seller');
+              saveActiveModePreference('seller', user.uid);
+            } else if (
+              viewRef.current === 'home' &&
+              savedMode === 'seller' &&
+              isApprovedSellerUser
+            ) {
+              setActiveMode('seller');
+              setView('seller-dashboard');
+              syncBrowserUrl('seller-dashboard', true);
             } else {
-              setActiveMode('buyer');
+              const fallbackMode: AppMode =
+                savedMode === 'seller' && isApprovedSellerUser && !BUYER_MODE_VIEWS.has(viewRef.current)
+                  ? 'seller'
+                  : 'buyer';
+              setActiveMode(fallbackMode);
+              if (resolvedPrimary !== 'super_admin') {
+                saveActiveModePreference(fallbackMode, user.uid);
+              }
             }
           }
 
-          // Load saved cart & wishlist for Buyer & Dual-Role accounts (skip Super Admin)
-          if (!resolvedRoles.includes('super_admin')) {
+          // Load saved cart & wishlist for all non-admin users (so Sellers can shop seamlessly in Buyer Mode)
+          if (resolvedPrimary !== 'super_admin') {
             const [cartDoc, wishDoc] = await Promise.all([
               getDoc(doc(db, 'carts', user.uid)),
               getDoc(doc(db, 'wishlists', user.uid)),
@@ -1571,17 +2064,22 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     pendingLoginRedirectRef.current = true;
   }, []);
 
-  const loginWithGoogle = useCallback(async () => {
-    pendingLoginRedirectRef.current = true;
-    try {
-      await signInWithPopup(auth, googleProvider);
-      showToast('Signed in to ABBASIHUB', 'success');
-    } catch (err) {
-      pendingLoginRedirectRef.current = false;
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled';
-      showToast(msg.includes('popup-closed') ? 'Sign-in popup closed.' : 'Sign-in failed. Please try again.', 'error');
-    }
-  }, [showToast]);
+  const loginWithGoogle = useCallback(
+    async (portalRole: 'buyer' | 'seller' = authPortalRole, intent: 'login' | 'signup' = 'login') => {
+      pendingLoginRedirectRef.current = true;
+      pendingGoogleAuthRef.current = { portalRole, intent };
+      setAuthErrorBanner(null);
+      try {
+        await signInWithPopup(auth, googleProvider);
+      } catch (err) {
+        pendingLoginRedirectRef.current = false;
+        pendingGoogleAuthRef.current = null;
+        const msg = err instanceof Error ? err.message : 'Sign-in cancelled';
+        showToast(msg.includes('popup-closed') ? 'Sign-in popup closed.' : 'Sign-in failed. Please try again.', 'error');
+      }
+    },
+    [authPortalRole, showToast],
+  );
 
   const updateUserProfile = useCallback(
     async (
@@ -1641,6 +2139,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setWishlist([]);
     setCompareList([]);
     setQuickViewProduct(null);
+    setActiveMode('buyer');
+    clearSavedActiveMode();
     try {
       localStorage.removeItem(CART_STORAGE_KEY);
       localStorage.removeItem(WISHLIST_STORAGE_KEY);
@@ -1732,6 +2232,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               imageUrl: getMainProductImage(product),
               visualKey: product.visualKey,
               commissionRate: seller?.commissionRate ?? 10,
+              fulfillmentMode: resolveEffectiveFulfillmentMode(product.fulfillmentMode, fbaEnabled),
             },
           ];
         }
@@ -1740,7 +2241,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       });
       showToast(`Added "${product.title}" to cart`, 'success');
     },
-    [firebaseUser, isAdmin, sellers, showToast, syncCartRemote],
+    [fbaEnabled, firebaseUser, isAdmin, sellers, showToast, syncCartRemote],
   );
 
   const updateCartQty = useCallback(
@@ -1861,9 +2362,68 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         COUNTRIES.find((c) => c.code === country)?.name ||
         country;
 
+      // Display-only safeguard: Demo products NEVER enter the real `orders`, `sellerOrders`, or wallet collections.
+      const containsDemoItem = cart.some((item) => isDemoCartItem(item));
+      if (containsDemoItem) {
+        if (!demoMode) {
+          throw new Error('Demo products are hidden because Demo Mode is OFF. Please remove demo items from cart.');
+        }
+        const now = new Date().toISOString();
+        const demoOrderId = `ORD-DEMO-${Date.now()}`;
+        const demoSubtotal = cart.reduce((sum, i) => sum + i.price * i.quantity, 0);
+        const demoShippingMap = new Map<string, number>();
+        for (const item of cart) {
+          demoShippingMap.set(
+            item.sellerId,
+            Math.max(demoShippingMap.get(item.sellerId) ?? 0, item.shippingFee || 0),
+          );
+        }
+        const demoShippingTotal = Array.from(demoShippingMap.values()).reduce((a, b) => a + b, 0);
+        const demoGrandTotal = demoSubtotal + demoShippingTotal;
+        const demoOrder: MarketplaceOrder = {
+          id: demoOrderId,
+          buyerId: firebaseUser.uid,
+          buyerName: payload.buyerName,
+          buyerEmail: firebaseUser.email || '',
+          buyerPhone: payload.buyerPhone,
+          shippingAddress: payload.shippingAddress,
+          city: payload.city,
+          country: selectedCountryName,
+          postalCode: payload.postalCode || '',
+          paymentMethod: payload.paymentMethod,
+          paymentStatus: payload.paymentMethod === 'cod' ? 'cod_pending' : 'paid',
+          orderStatus: 'placed',
+          easyReturn: payload.easyReturn ?? true,
+          collectedByAdmin: payload.paymentMethod !== 'cod',
+          subtotal: demoSubtotal,
+          shippingTotal: demoShippingTotal,
+          grandTotal: demoGrandTotal,
+          currency,
+          displayCurrency: currency,
+          displayAmount:
+            currency === 'PKR'
+              ? demoGrandTotal
+              : Number(convertFromPKRUtil(demoGrandTotal, currency, currencyRates).toFixed(2)),
+          items: cart.map((item) => ({ ...item })),
+          isDemo: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        setDemoSessionOrders((prev) => [demoOrder, ...prev]);
+        clearCart();
+        showToast(
+          `Demo Order ${demoOrderId} simulated for display only (not saved to real orders).`,
+          'info',
+        );
+        return demoOrder;
+      }
+
       // Primary trusted path: Cloud Function computes prices, stock, shipping, commission & totals on the server.
       if (USE_CLOUD_FUNCTIONS) {
         try {
+          const cleanTid = typeof payload.tid === 'string' ? payload.tid.trim().slice(0, 128) : '';
+          const cleanScreenshot =
+            typeof payload.paymentScreenshotUrl === 'string' ? payload.paymentScreenshotUrl : '';
           const { order: serverOrder } = await callCreateOrder({
             buyerName: payload.buyerName,
             buyerPhone: payload.buyerPhone,
@@ -1874,6 +2434,8 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             currency,
             easyReturn: payload.easyReturn ?? true,
             paymentMethod: payload.paymentMethod,
+            ...(cleanTid ? { tid: cleanTid } : {}),
+            ...(cleanScreenshot ? { paymentScreenshotUrl: cleanScreenshot } : {}),
             idempotencyKey: generateIdempotencyKey('ord'),
             items: cart.map((item) => ({
               productId: item.productId,
@@ -1892,10 +2454,86 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
 
+      // Re-verify live prices, availability, stock & commission from Firestore before placing order
+      const verifiedCart: CartItem[] = [];
+      for (const item of cart) {
+        const pSnap = await getDoc(doc(db, 'products', item.productId));
+        if (!pSnap.exists()) {
+          throw new Error(`Product "${item.title}" is no longer available.`);
+        }
+        const liveProd = pSnap.data() as Product;
+        if (
+          liveProd.status !== 'active' ||
+          liveProd.moderationStatus === 'rejected' ||
+          liveProd.moderationStatus === 'suspended'
+        ) {
+          throw new Error(`Product "${liveProd.title || item.title}" is currently unavailable.`);
+        }
+        const liveStock = Number(liveProd.stock) || 0;
+        if (liveStock < item.quantity) {
+          throw new Error(
+            `Insufficient stock for "${liveProd.title || item.title}". Available: ${Math.max(0, liveStock)}.`,
+          );
+        }
+        const livePrice = Number(liveProd.price);
+        if (!Number.isFinite(livePrice) || livePrice < 0) {
+          throw new Error(`Invalid pricing for "${liveProd.title || item.title}".`);
+        }
+        const sellerId = String(liveProd.sellerId || item.sellerId);
+        const sSnap = await getDoc(doc(db, 'sellers', sellerId)).catch(() => null);
+        const liveSeller = sSnap?.exists() ? (sSnap.data() as SellerStore) : undefined;
+        if (
+          liveSeller &&
+          (liveSeller.status === 'suspended' ||
+            liveSeller.status === 'rejected' ||
+            liveSeller.status === 'pending' ||
+            liveSeller.isBlocked === true)
+        ) {
+          throw new Error(`Store "${liveSeller.storeName || item.sellerName}" is currently unavailable.`);
+        }
+        const resolvedRate =
+          typeof liveSeller?.commissionRate === 'number' && Number.isFinite(liveSeller.commissionRate)
+            ? Math.max(0, Math.min(50, liveSeller.commissionRate))
+            : item.commissionRate ?? 10;
+
+        verifiedCart.push({
+          ...item,
+          price: livePrice,
+          shippingFee: Math.max(0, Number(liveProd.shippingFee ?? item.shippingFee ?? 0)),
+          sellerId,
+          sellerOwnerId: String(liveSeller?.ownerId || liveProd.ownerId || item.sellerOwnerId),
+          sellerName: String(liveSeller?.storeName || liveProd.sellerName || item.sellerName),
+          commissionRate: resolvedRate,
+          fulfillmentMode: resolveEffectiveFulfillmentMode(
+            liveProd.fulfillmentMode ?? item.fulfillmentMode,
+            fbaEnabled,
+          ),
+        });
+      }
+
+      const verifiedSubtotal = verifiedCart.reduce((s, i) => s + i.price * i.quantity, 0);
+      const shippingBySeller = new Map<string, number>();
+      for (const item of verifiedCart) {
+        shippingBySeller.set(
+          item.sellerId,
+          Math.max(shippingBySeller.get(item.sellerId) ?? 0, item.shippingFee || 0),
+        );
+      }
+      const verifiedShipping = Array.from(shippingBySeller.values()).reduce((a, b) => a + b, 0);
+
       const now = new Date().toISOString();
       const orderId = `ORD-${Date.now()}`;
-      const grandTotal = cartSubtotal + cartShipping;
-      const collectedByAdmin = payload.paymentMethod !== 'cod';
+      const grandTotal = verifiedSubtotal + verifiedShipping;
+      const orderHasFba =
+        fbaEnabled && verifiedCart.some((i) => i.fulfillmentMode === 'FBA');
+      const orderFulfillmentMode = orderHasFba ? 'FBA' : 'FBM';
+      const parentWalletPolicy = getFulfillmentWalletPolicy({
+        fulfillmentMode: orderFulfillmentMode,
+        fbaEnabled,
+        paymentMethod: payload.paymentMethod,
+        sellerNetAmount: grandTotal,
+      });
+      const collectedByAdmin = parentWalletPolicy.collectedByAdmin;
 
       const isManualMethod =
         payload.paymentMethod === 'jazzcash' ||
@@ -1931,8 +2569,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         orderStatus: 'pending',
         easyReturn: payload.easyReturn ?? true,
         collectedByAdmin,
-        subtotal: cartSubtotal,
-        shippingTotal: cartShipping,
+        fulfillmentMode: orderFulfillmentMode,
+        subtotal: verifiedSubtotal,
+        shippingTotal: verifiedShipping,
         grandTotal,
         currency,
         displayCurrency: currency,
@@ -1940,7 +2579,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           currency === 'PKR'
             ? grandTotal
             : Number(convertFromPKRUtil(grandTotal, currency, currencyRates).toFixed(2)),
-        items: cart,
+        items: verifiedCart,
         createdAt: now,
         updatedAt: now,
       };
@@ -1986,9 +2625,28 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           await setDoc(doc(db, 'orders', orderId), order);
         }
 
+        await setDoc(doc(db, 'paymentTransactions', `PTX-${orderId}`), {
+          id: `PTX-${orderId}`,
+          orderId,
+          buyerId: firebaseUser.uid,
+          paymentMethod: payload.paymentMethod,
+          provider: payload.paymentMethod,
+          amountPKR: grandTotal,
+          currency: 'PKR',
+          status:
+            payload.paymentMethod === 'buyer_wallet'
+              ? 'paid'
+              : payload.paymentMethod === 'cod'
+                ? 'cod_pending'
+                : 'pending_verification',
+          ...(cleanTid ? { gatewayReference: cleanTid } : {}),
+          createdAt: now,
+          updatedAt: now,
+        }).catch(() => {});
+
         // Group items by seller and create seller-wise sub-orders with commission math
         const groups = new Map<string, CartItem[]>();
-        for (const item of cart) {
+        for (const item of verifiedCart) {
           const list = groups.get(item.sellerId) || [];
           list.push(item);
           groups.set(item.sellerId, list);
@@ -2002,6 +2660,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const commAmount = Math.round((subTotal * commRate) / 100);
           const netAmount = subTotal - commAmount;
           const sellerOrderId = `SO-${Date.now()}-${sellerId.slice(-6)}`;
+          const soHasFba =
+            fbaEnabled && items.some((i) => i.fulfillmentMode === 'FBA');
+          const soFulfillmentMode = soHasFba ? 'FBA' : 'FBM';
+          const soWalletPolicy = getFulfillmentWalletPolicy({
+            fulfillmentMode: soFulfillmentMode,
+            fbaEnabled,
+            paymentMethod: payload.paymentMethod,
+            sellerNetAmount: netAmount,
+          });
 
           const so: SellerOrder = {
             id: sellerOrderId,
@@ -2019,7 +2686,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
             commissionAmount: commAmount,
             sellerNetAmount: netAmount,
             paymentMethod: payload.paymentMethod,
-            collectedByAdmin,
+            paymentStatus: order.paymentStatus,
+            collectedByAdmin: soWalletPolicy.collectedByAdmin,
+            fulfillmentMode: soFulfillmentMode,
             fulfillmentStatus: 'pending',
             createdAt: now,
             updatedAt: now,
@@ -2034,12 +2703,15 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         console.error(`Order placement failed (orders/${orderId}):`, err);
         throw new Error(formatFriendlyFirestoreError(err, 'Failed to place order. Please try again.'));
       }
-    },
-    [cart, cartShipping, cartSubtotal, clearCart, country, currency, currencyRates, firebaseUser, isAdmin, showToast],
-  );
+    }, [cart, clearCart, country, currency, currencyRates, demoMode, fbaEnabled, firebaseUser, isAdmin, showToast]);
 
   const saveProduct = useCallback(
     async (product: Product) => {
+      if (isDemoProductRecord(product)) {
+        const msg = 'Demo products belong to demoProducts and cannot be saved into the real products collection.';
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
       const now = new Date().toISOString();
       const safeId = String(product.id || `prod-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-');
       const enforcedSellerId = isAdmin
@@ -2101,6 +2773,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         reviewCount: Number.isFinite(Number(product.reviewCount)) ? Number(product.reviewCount) : 0,
         shippingFee: Math.max(0, Number.isFinite(Number(product.shippingFee)) ? Number(product.shippingFee) : 0),
         deliveryEstimate: String(product.deliveryEstimate || '2-4 business days').trim().slice(0, 80) || '2-4 business days',
+        fulfillmentMode: isAdmin
+          ? resolveEffectiveFulfillmentMode(product.fulfillmentMode, fbaEnabled)
+          : resolveEffectiveFulfillmentMode(product.fulfillmentMode, fbaEnabled),
         createdAt: product.createdAt || now,
         updatedAt: now,
       };
@@ -2184,6 +2859,7 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               description: rawPayload.description,
               shippingFee: rawPayload.shippingFee,
               deliveryEstimate: rawPayload.deliveryEstimate,
+              fulfillmentMode: rawPayload.fulfillmentMode,
               variants: cleanedVariants,
               specifications: cleanedSpecs,
               updatedAt: now,
@@ -2235,6 +2911,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const deleteProductById = useCallback(
     async (productId: string) => {
+      if (productId.startsWith('demo-prod-')) {
+        showToast('Demo products are managed in demoProducts and hidden when Demo Mode is OFF.', 'info');
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'products', productId));
         setRawProducts((prev) => prev.filter((p) => p.id !== productId));
@@ -2274,6 +2954,13 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     searchCategory,
     setSearchQuery,
     setSearchCategory,
+    buyerAccountSection,
+    setBuyerAccountSection,
+    sellerActiveTab,
+    setSellerActiveTab,
+    openSellerTab,
+    unreadNotificationsCount,
+    sellerPendingOrdersCount,
     navigate,
     goBack,
     currency,
@@ -2326,6 +3013,10 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     isAdmin,
     isSellerAccount,
     mySellerStore,
+    authPortalRole,
+    setAuthPortalRole,
+    authErrorBanner,
+    setAuthErrorBanner,
     loginWithGoogle,
     requestRoleRedirectOnNextLogin,
     updateUserProfile,
@@ -2334,10 +3025,18 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     categories,
     sellers,
     products,
+    demoSellers: demoMode ? demoSellersState : [],
+    demoProducts: demoMode ? demoProductsState : [],
+    demoReviews: demoMode ? demoReviewsState : [],
+    demoOrders: demoMode ? [...demoSessionOrders, ...demoOrdersState] : [],
+    demoSellerOrders: demoMode ? DEMO_SELLER_ORDERS : [],
+    demoSessionOrders: demoMode ? demoSessionOrders : [],
     catalogLoading,
     usingSampleCatalog,
     demoMode,
     setDemoMode,
+    fbaEnabled,
+    setFbaEnabled,
     refreshCatalog,
     seedStarterCatalog,
     cart,

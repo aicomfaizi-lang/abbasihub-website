@@ -1135,17 +1135,43 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                 </div>
 
                 {/* Live Mini Preview */}
-                <div className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#FBBF24] via-[#F59E0B] to-[#EA580C] p-4 text-slate-900 flex flex-wrap items-center justify-between gap-3">
+                <div className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#FBBF24] via-[#F59E0B] to-[#EA580C] p-4 flex flex-wrap items-center justify-between gap-3">
                   {deal.imageUrl && (
-                    <img src={deal.imageUrl} alt={deal.title} className="absolute inset-0 w-full h-full object-cover opacity-25" />
+                    <>
+                      <img src={deal.imageUrl} alt={deal.title} className="absolute inset-0 w-full h-full object-cover opacity-100" />
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 pointer-events-none"
+                        style={{
+                          background:
+                            'linear-gradient(to bottom, rgba(11, 31, 58, 0.42) 0%, rgba(11, 31, 58, 0.16) 52%, rgba(11, 31, 58, 0) 100%)',
+                        }}
+                      />
+                    </>
                   )}
                   <div className="relative z-10">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/90 text-[#0B5ED7] text-[10px] font-bold">
                       <Flame className="w-3 h-3 text-orange-500" />
                       {deal.discountPercent ? `${deal.discountPercent} OFF` : "Today's Deal"}
                     </span>
-                    <div className="font-display font-extrabold text-lg leading-tight mt-1">{deal.title}</div>
-                    <div className="text-xs opacity-85">{deal.subtitle}</div>
+                    <div
+                      className="font-display font-extrabold text-lg leading-tight mt-1"
+                      style={{
+                        color: deal.imageUrl ? '#FFFFFF' : '#0F172A',
+                        textShadow: deal.imageUrl ? '0 1px 4px rgba(0,0,0,0.4)' : undefined,
+                      }}
+                    >
+                      {deal.title}
+                    </div>
+                    <div
+                      className="text-xs opacity-90"
+                      style={{
+                        color: deal.imageUrl ? '#FFFFFF' : '#0F172A',
+                        textShadow: deal.imageUrl ? '0 1px 3px rgba(0,0,0,0.35)' : undefined,
+                      }}
+                    >
+                      {deal.subtitle}
+                    </div>
                   </div>
                   <span className="relative z-10 px-4 py-1.5 rounded-lg bg-[#0B5ED7] text-white text-[11px] font-semibold">
                     {deal.buttonText || 'Shop Deals'}

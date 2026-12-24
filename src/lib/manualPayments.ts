@@ -193,14 +193,61 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function getOrderPaymentStatusBadge(status?: string): {
+export function getEffectivePaymentStatus(
+  order: {
+    paymentMethod?: string;
+    paymentStatus?: string;
+    orderStatus?: string;
+    fulfillmentStatus?: string;
+  },
+  relatedSellerOrders?: Array<{
+    paymentMethod?: string;
+    paymentStatus?: string;
+    fulfillmentStatus?: string;
+  }>,
+): string {
+  const raw = String(order.paymentStatus || '').toLowerCase();
+  const isCod =
+    String(order.paymentMethod || '').toLowerCase() === 'cod' ||
+    Boolean(relatedSellerOrders?.some((so) => String(so.paymentMethod || '').toLowerCase() === 'cod'));
+
+  if (raw === 'paid' || raw === 'refunded' || raw === 'payment_rejected' || raw === 'failed') {
+    return raw;
+  }
+
+  if (isCod) {
+    const anySoPaid = Boolean(relatedSellerOrders?.some((so) => so.paymentStatus === 'paid'));
+    const allSosDelivered =
+      Boolean(relatedSellerOrders && relatedSellerOrders.length > 0) &&
+      relatedSellerOrders!.every(
+        (so) => so.fulfillmentStatus === 'delivered' || so.fulfillmentStatus === 'cancelled',
+      ) &&
+      relatedSellerOrders!.some((so) => so.fulfillmentStatus === 'delivered');
+    const isDelivered =
+      order.orderStatus === 'delivered' ||
+      order.fulfillmentStatus === 'delivered' ||
+      allSosDelivered;
+    if (anySoPaid || isDelivered) {
+      return 'paid';
+    }
+    return 'cod_pending';
+  }
+
+  return raw || 'payment_pending';
+}
+
+export function getOrderPaymentStatusBadge(
+  status?: string,
+  paymentMethod?: string,
+): {
   label: string;
   className: string;
 } {
+  const isCod = String(paymentMethod || '').toLowerCase() === 'cod';
   switch (String(status || '').toLowerCase()) {
     case 'paid':
       return {
-        label: 'Paid',
+        label: isCod ? 'COD Received / Paid' : 'Paid',
         className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
       };
     case 'payment_rejected':

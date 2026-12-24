@@ -21,6 +21,7 @@ export const ALL_ADMIN_MENUS: AdminMenuId[] = [
   'coupons',
   'analytics',
   'website',
+  'appearance',
   'notifications',
   'support',
   'admins',
@@ -52,6 +53,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<AdminRoleKey, AdminMenuId[]> = {
     'sponsored-campaigns',
     'analytics',
     'website',
+    'appearance',
     'notifications',
     'support',
     'activity-logs',
@@ -63,6 +65,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<AdminRoleKey, AdminMenuId[]> = {
     'categories',
     'coupons',
     'website',
+    'appearance',
     'notifications',
   ],
   order_manager: [

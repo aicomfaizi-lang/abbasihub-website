@@ -6,7 +6,6 @@ import {
   limit,
   onSnapshot,
   query,
-  runTransaction,
   setDoc,
   where,
   writeBatch,
@@ -16,11 +15,9 @@ import {
   ArrowUpRight,
   Camera,
   Check,
-  Clock,
   Gift,
   Heart,
   Image as ImageIcon,
-  Info,
   Loader2,
   MapPin,
   Pencil,
@@ -28,7 +25,6 @@ import {
   RotateCcw,
   Save,
   ShoppingCart,
-  Store,
   Trash2,
   Upload,
   User as UserIcon,
@@ -53,37 +49,33 @@ import {
   MANUAL_QUICK_AMOUNTS,
   ManualPaymentMethodId,
   validateManualDepositAmount,
-  validateManualWithdrawalAmount,
 } from '../lib/manualPayments';
 import {
   ManualWalletTransaction,
-  PayoutRequest,
   UserAddress,
   WalletTopupRequest,
   WalletTransaction,
-  WalletWithdrawalRequest,
 } from '../types/marketplace';
 import {
   getBuyerHeldBalance,
   getBuyerWalletBalance,
-  getSellerHeldBalance,
-  getSellerWalletBalance,
 } from '../lib/walletBalances';
+import {
+  callRequestWalletTopUp,
+  generateIdempotencyKey,
+  USE_CLOUD_FUNCTIONS,
+} from '../lib/secureBackend';
 import { ManualPaymentAccountBox } from './ManualPaymentAccountBox';
 import { ProductVisual } from './VisualAssets';
 
-// =========================================================================
-// Dual-Role Switcher: [ Buyer Wallet | Seller Account ]
-// Shown ONLY when user has both buyer & seller capabilities (isSellerAccount)
-// =========================================================================
 export const AccountModeSwitcher: React.FC<{ active: 'wallet' | 'seller' }> = () => {
   return null;
 };
 
 // =========================================================================
-// Buyer Wallet Balance Card + Manual Deposit / Withdrawal + Unified History
+// Buyer Wallet Balance Card + Manual Deposit + Unified History
 // =========================================================================
-type UnifiedHistoryFilter = 'all' | 'topup' | 'withdraw' | 'order_payment' | 'refund' | 'seller_earning' | 'seller_payout';
+type UnifiedHistoryFilter = 'all' | 'topup' | 'order_payment' | 'refund';
 
 interface UnifiedHistoryItem {
   key: string;
@@ -109,9 +101,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
   const {
     firebaseUser,
     userProfile,
-    hasSellerRole,
-    mySellerStore,
-    switchMode,
     currency,
     currencyRates,
     formatCurrency,
@@ -123,25 +112,13 @@ export const BuyerWalletHeroAndLedger: React.FC<{
   } = useMarketplace();
   const [walletBalance, setWalletBalance] = useState(0);
   const [heldBalance, setHeldBalance] = useState(0);
-  const [sellerWalletBalance, setSellerWalletBalance] = useState(0);
-  const [sellerHeldBalance, setSellerHeldBalance] = useState(0);
   const [walletLoading, setWalletLoading] = useState(true);
 
   const [topups, setTopups] = useState<WalletTopupRequest[]>([]);
-  const [withdrawals, setWithdrawals] = useState<WalletWithdrawalRequest[]>([]);
   const [manualTxs, setManualTxs] = useState<ManualWalletTransaction[]>([]);
   const [legacyTxs, setLegacyTxs] = useState<WalletTransaction[]>([]);
   const [txFilter, setTxFilter] = useState<UnifiedHistoryFilter>('all');
-  const [walletTab, setWalletTab] = useState<'buyer' | 'seller'>('buyer');
   const [previewImg, setPreviewImg] = useState<{ title: string; url: string } | null>(null);
-
-  // Force Buyer tab whenever user is not an approved seller
-  useEffect(() => {
-    if (!hasSellerRole && walletTab !== 'buyer') {
-      setWalletTab('buyer');
-      setTxFilter('all');
-    }
-  }, [hasSellerRole, walletTab]);
 
   // Live configured manual methods from Admin Panel > Payment Settings (zero hardcoded numbers)
   const configuredMethods = useMemo(
@@ -158,38 +135,23 @@ export const BuyerWalletHeroAndLedger: React.FC<{
   const [uploadingShot, setUploadingShot] = useState(false);
   const [submittingTopUp, setSubmittingTopUp] = useState(false);
 
-  // Withdrawal modal state
-  const [withdrawOpen, setWithdrawOpen] = useState(false);
-  const [withdrawMethod, setWithdrawMethod] = useState<ManualPaymentMethodId | ''>('');
-  const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [withdrawAccountNumber, setWithdrawAccountNumber] = useState('');
-  const [withdrawAccountTitle, setWithdrawAccountTitle] = useState('');
-  const [submittingWithdraw, setSubmittingWithdraw] = useState(false);
-
-  // Keep selected methods in sync with live Admin Payment Settings
+  // Keep selected method in sync with live Admin Payment Settings
   useEffect(() => {
     if (configuredMethods.length === 0) {
       setTopUpMethod('');
-      setWithdrawMethod('');
       return;
     }
     if (!topUpMethod || !configuredMethods.some((m) => m.id === topUpMethod)) {
       setTopUpMethod(configuredMethods[0].id);
     }
-    if (!withdrawMethod || !configuredMethods.some((m) => m.id === withdrawMethod)) {
-      setWithdrawMethod(configuredMethods[0].id);
-    }
-  }, [configuredMethods, topUpMethod, withdrawMethod]);
+  }, [configuredMethods, topUpMethod]);
 
-  // Real-time listeners for user wallet balance + topups + withdrawals + transactions
+  // Real-time listeners for user Buyer Wallet balance + topups + transactions
   useEffect(() => {
     if (!firebaseUser) {
       setWalletBalance(0);
       setHeldBalance(0);
-      setSellerWalletBalance(0);
-      setSellerHeldBalance(0);
       setTopups([]);
-      setWithdrawals([]);
       setManualTxs([]);
       setLegacyTxs([]);
       setWalletLoading(false);
@@ -205,26 +167,18 @@ export const BuyerWalletHeroAndLedger: React.FC<{
             buyerWalletBalance?: number;
             walletBalance?: number;
             heldBalance?: number;
-            sellerWalletBalance?: number;
-            sellerHeldBalance?: number;
           };
           setWalletBalance(getBuyerWalletBalance(data));
           setHeldBalance(getBuyerHeldBalance(data));
-          setSellerWalletBalance(getSellerWalletBalance(data));
-          setSellerHeldBalance(getSellerHeldBalance(data));
         } else {
           setWalletBalance(0);
           setHeldBalance(0);
-          setSellerWalletBalance(0);
-          setSellerHeldBalance(0);
         }
         setWalletLoading(false);
       },
       () => {
         setWalletBalance(0);
         setHeldBalance(0);
-        setSellerWalletBalance(0);
-        setSellerHeldBalance(0);
         setWalletLoading(false);
       },
     );
@@ -242,21 +196,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
         setTopups(list);
       },
       () => setTopups([]),
-    );
-
-    const unsubWithdrawals = onSnapshot(
-      query(
-        collection(db, 'wallet_withdrawals'),
-        where('userId', '==', firebaseUser.uid),
-        limit(60),
-      ),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ ...(d.data() as WalletWithdrawalRequest), id: d.id }))
-          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setWithdrawals(list);
-      },
-      () => setWithdrawals([]),
     );
 
     const unsubManualTx = onSnapshot(
@@ -292,13 +231,12 @@ export const BuyerWalletHeroAndLedger: React.FC<{
     return () => {
       unsubUser();
       unsubTopups();
-      unsubWithdrawals();
       unsubManualTx();
       unsubLegacyTx();
     };
   }, [firebaseUser]);
 
-  // Unified real-time history (deduplicated so approved topup/withdraw doesn't duplicate request row)
+  // Unified real-time Buyer Wallet history (deduplicated so approved topup doesn't duplicate row)
   const historyItems = useMemo<UnifiedHistoryItem[]>(() => {
     const items: UnifiedHistoryItem[] = [];
     const seenTids = new Set<string>();
@@ -320,47 +258,29 @@ export const BuyerWalletHeroAndLedger: React.FC<{
       });
     }
 
-    for (const w of withdrawals) {
-      if (w.adminTid) seenTids.add(`withdraw:${w.adminTid}`);
-      items.push({
-        key: `withdraw-${w.id}`,
-        walletType: 'seller',
-        type: 'withdraw',
-        title: `Seller Withdraw — ${w.status.charAt(0).toUpperCase() + w.status.slice(1)}`,
-        method: getManualMethodLabel(w.method),
-        amount: Number(w.amount) || 0,
-        positive: false,
-        status: w.status,
-        adminTid: w.adminTid,
-        tid: w.userAccountNumber ? `To: ${w.userAccountNumber}` : undefined,
-        createdAt: w.createdAt || '',
-      });
-    }
-
     for (const tx of manualTxs) {
       if (tx.type === 'topup' && tx.tid && seenTids.has(`topup:${tx.tid}`)) continue;
-      if (tx.type === 'withdraw' && tx.adminTid && seenTids.has(`withdraw:${tx.adminTid}`)) continue;
+      if (
+        tx.walletType === 'seller' ||
+        tx.type === 'seller_earning' ||
+        tx.type === 'seller_payout' ||
+        tx.type === 'withdraw'
+      ) {
+        continue;
+      }
       items.push({
         key: `mtx-${tx.id}`,
-        walletType:
-          tx.walletType ||
-          (tx.type === 'seller_earning' || tx.type === 'seller_payout' || tx.type === 'withdraw'
-            ? 'seller'
-            : 'buyer'),
+        walletType: 'buyer',
         type: tx.type,
         title:
           tx.type === 'topup'
             ? 'Buyer Wallet Top-up'
-            : tx.type === 'withdraw' || tx.type === 'seller_payout'
-            ? 'Seller Withdrawal Completed'
-            : tx.type === 'seller_earning'
-            ? 'Seller Earning Credited'
             : tx.type === 'refund'
             ? 'Refund Credited to Buyer Wallet'
             : 'Order Payment (Buyer Wallet)',
         method: getManualMethodLabel(tx.method),
         amount: Number(tx.amount) || 0,
-        positive: tx.type === 'topup' || tx.type === 'refund' || tx.type === 'seller_earning',
+        positive: tx.type === 'topup' || tx.type === 'refund',
         status: tx.status,
         tid: tx.tid,
         adminTid: tx.adminTid,
@@ -383,28 +303,9 @@ export const BuyerWalletHeroAndLedger: React.FC<{
     }
 
     return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  }, [legacyTxs, manualTxs, topups, withdrawals]);
+  }, [legacyTxs, manualTxs, topups]);
 
-  const activeWalletTab: 'buyer' | 'seller' = hasSellerRole ? walletTab : 'buyer';
-
-  const scopedHistory = useMemo(() => {
-    if (!hasSellerRole || activeWalletTab === 'buyer') {
-      return historyItems.filter(
-        (item) =>
-          item.walletType !== 'seller' &&
-          item.type !== 'seller_earning' &&
-          item.type !== 'seller_payout' &&
-          item.type !== 'withdraw',
-      );
-    }
-    return historyItems.filter(
-      (item) =>
-        item.walletType === 'seller' ||
-        item.type === 'seller_earning' ||
-        item.type === 'seller_payout' ||
-        item.type === 'withdraw',
-    );
-  }, [activeWalletTab, hasSellerRole, historyItems]);
+  const scopedHistory = historyItems;
 
   const filteredHistory = useMemo(() => {
     if (txFilter === 'all') return scopedHistory;
@@ -433,13 +334,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
         : Number(convertFromPKR(MANUAL_DEPOSIT_MAX_PKR).toFixed(currencyDecimals)),
     [convertFromPKR, currency, currencyDecimals],
   );
-  const maxWithdrawInCurrency = useMemo(
-    () =>
-      currency === 'PKR'
-        ? Math.max(0, sellerWalletBalance)
-        : Number(convertFromPKR(Math.max(0, sellerWalletBalance)).toFixed(currencyDecimals)),
-    [convertFromPKR, currency, currencyDecimals, sellerWalletBalance],
-  );
 
   const depositValidation = useMemo(() => {
     if (topUpAmount.trim() === '') return null;
@@ -463,28 +357,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
     return { valid: true, amount: res.amount, error: undefined };
   }, [ap.errMaxDeposit, ap.errMinDeposit, convertToPKR, formatCurrency, topUpAmount]);
 
-  const withdrawValidation = useMemo(() => {
-    if (withdrawAmount.trim() === '') return null;
-    const raw = Number(withdrawAmount);
-    if (!Number.isFinite(raw) || raw <= 0) {
-      return {
-        valid: false,
-        amount: 0,
-        error: formatAppString(ap.errMinDeposit, { min: formatCurrency(1) }),
-      };
-    }
-    const pkrAmount = convertToPKR(raw);
-    const res = validateManualWithdrawalAmount(pkrAmount, sellerWalletBalance);
-    if (!res.valid) {
-      const error =
-        res.errorCode === 'insufficient'
-          ? ap.errInsufficientBalance
-          : formatAppString(ap.errMinDeposit, { min: formatCurrency(1) });
-      return { valid: false, amount: pkrAmount, error };
-    }
-    return { valid: true, amount: res.amount, error: undefined };
-  }, [ap.errInsufficientBalance, ap.errMinDeposit, convertToPKR, formatCurrency, sellerWalletBalance, withdrawAmount]);
-
   const canSubmitTopUp = Boolean(
     selectedTopUpAccount &&
       depositValidation?.valid &&
@@ -492,15 +364,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
       topUpScreenshot.length > 0 &&
       !uploadingShot &&
       !submittingTopUp,
-  );
-
-  const canSubmitWithdraw = Boolean(
-    withdrawMethod &&
-      configuredMethods.some((m) => m.id === withdrawMethod) &&
-      withdrawValidation?.valid &&
-      withdrawAccountNumber.trim().length > 0 &&
-      withdrawAccountTitle.trim().length > 0 &&
-      !submittingWithdraw,
   );
 
   const localizeMethodLabel = (methodId: string) => {
@@ -560,25 +423,39 @@ export const BuyerWalletHeroAndLedger: React.FC<{
 
     setSubmittingTopUp(true);
     try {
-      const now = new Date().toISOString();
-      const id = `TOPUP-${Date.now()}-${firebaseUser.uid.slice(-4)}`;
       const enteredDisplay = Number(topUpAmount);
-      const record: WalletTopupRequest = {
-        id,
-        userId: firebaseUser.uid,
-        userName: (userProfile?.displayName || firebaseUser.displayName || 'Buyer').slice(0, 120),
-        userEmail: (firebaseUser.email || userProfile?.email || '').slice(0, 180),
-        amount: depositValidation.amount,
-        ...(currency !== 'PKR' && Number.isFinite(enteredDisplay) && enteredDisplay > 0
-          ? { displayCurrency: currency, displayAmount: Number(enteredDisplay.toFixed(currencyDecimals)) }
-          : {}),
-        method: selectedTopUpAccount.id,
-        tid: cleanTid,
-        screenshotUrl: topUpScreenshot,
-        status: 'pending',
-        createdAt: now,
-      };
-      await setDoc(doc(db, 'wallet_topups', id), record);
+      if (USE_CLOUD_FUNCTIONS) {
+        await callRequestWalletTopUp({
+          amountPKR: depositValidation.amount,
+          paymentMethod: selectedTopUpAccount.id,
+          tid: cleanTid,
+          referenceId: cleanTid,
+          screenshotUrl: topUpScreenshot,
+          ...(currency !== 'PKR' && Number.isFinite(enteredDisplay) && enteredDisplay > 0
+            ? { displayCurrency: currency, displayAmount: Number(enteredDisplay.toFixed(currencyDecimals)) }
+            : {}),
+          idempotencyKey: generateIdempotencyKey('topup'),
+        });
+      } else {
+        const now = new Date().toISOString();
+        const id = `TOPUP-${Date.now()}-${firebaseUser.uid.slice(-4)}`;
+        const record: WalletTopupRequest = {
+          id,
+          userId: firebaseUser.uid,
+          userName: (userProfile?.displayName || firebaseUser.displayName || 'Buyer').slice(0, 120),
+          userEmail: (firebaseUser.email || userProfile?.email || '').slice(0, 180),
+          amount: depositValidation.amount,
+          ...(currency !== 'PKR' && Number.isFinite(enteredDisplay) && enteredDisplay > 0
+            ? { displayCurrency: currency, displayAmount: Number(enteredDisplay.toFixed(currencyDecimals)) }
+            : {}),
+          method: selectedTopUpAccount.id,
+          tid: cleanTid,
+          screenshotUrl: topUpScreenshot,
+          status: 'pending',
+          createdAt: now,
+        };
+        await setDoc(doc(db, 'wallet_topups', id), record);
+      }
 
       setTopUpOpen(false);
       setTopUpAmount('');
@@ -587,98 +464,9 @@ export const BuyerWalletHeroAndLedger: React.FC<{
       showToast(ap.msgDepositRequestSent, 'success');
     } catch (err) {
       console.warn('Wallet top-up request failed:', err);
-      showToast(ap.errSendDepositFailed, 'error');
+      showToast(err instanceof Error ? err.message : ap.errSendDepositFailed, 'error');
     } finally {
       setSubmittingTopUp(false);
-    }
-  };
-
-  const handleWithdrawSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser || !withdrawMethod || !hasSellerRole) return;
-
-    if (!withdrawValidation || !withdrawValidation.valid) {
-      showToast(withdrawValidation?.error || ap.errInvalidAmount, 'error');
-      return;
-    }
-    const accNum = cleanPlainString(withdrawAccountNumber).slice(0, 64);
-    const accTitle = cleanPlainString(withdrawAccountTitle).slice(0, 120);
-    if (!accNum || !accTitle) {
-      showToast(ap.errAccountDetailsRequired, 'error');
-      return;
-    }
-
-    setSubmittingWithdraw(true);
-    try {
-      const now = new Date().toISOString();
-      const id = `PO-${Date.now()}-${firebaseUser.uid.slice(-4)}`;
-      const userRef = doc(db, 'users', firebaseUser.uid);
-      const payoutRef = doc(db, 'payoutRequests', id);
-      const sellerId = mySellerStore?.sellerId || `seller-${firebaseUser.uid.slice(0, 12)}`;
-
-      await runTransaction(db, async (tx) => {
-        const userSnap = await tx.get(userRef);
-        if (!userSnap.exists()) {
-          throw new Error(ap.errWalletNotFound);
-        }
-        const data = userSnap.data() as {
-          sellerWalletBalance?: number;
-          sellerHeldBalance?: number;
-        };
-        const currentSellerBal = getSellerWalletBalance(data);
-        const currentSellerHeld = getSellerHeldBalance(data);
-
-        if (withdrawValidation.amount > currentSellerBal) {
-          throw new Error('Insufficient Seller Wallet balance.');
-        }
-
-        const nextBal = Math.max(0, Math.round((currentSellerBal - withdrawValidation.amount) * 100) / 100);
-        const nextHeld = Math.round((currentSellerHeld + withdrawValidation.amount) * 100) / 100;
-
-        // Strictly moves Seller earnings ONLY — NEVER touches buyerWalletBalance
-        tx.update(userRef, {
-          sellerWalletBalance: nextBal,
-          sellerHeldBalance: nextHeld,
-          updatedAt: now,
-        });
-
-        const payoutReq: PayoutRequest = {
-          id,
-          sellerId,
-          ownerId: firebaseUser.uid,
-          sellerName: (mySellerStore?.storeName || userProfile?.displayName || 'Seller').slice(0, 120),
-          amount: withdrawValidation.amount,
-          payoutMethod: withdrawMethod,
-          bankName:
-            withdrawMethod === 'jazzcash'
-              ? 'JazzCash'
-              : withdrawMethod === 'easypaisa'
-              ? 'Easypaisa'
-              : 'Bank Transfer',
-          accountTitle: accTitle,
-          ibanOrAccount: accNum,
-          ...(withdrawMethod === 'jazzcash' ? { jazzcashNumber: accNum } : {}),
-          ...(withdrawMethod === 'easypaisa' ? { easypaisaNumber: accNum } : {}),
-          status: 'pending',
-          createdAt: now,
-          updatedAt: now,
-        };
-        tx.set(payoutRef, payoutReq);
-      });
-
-      setWithdrawOpen(false);
-      setWithdrawAmount('');
-      setWithdrawAccountNumber('');
-      setWithdrawAccountTitle('');
-      showToast('Seller Wallet withdrawal request submitted to Admin!', 'success');
-    } catch (err) {
-      console.warn('Wallet withdrawal request failed:', err);
-      showToast(
-        err instanceof Error ? err.message : ap.errWithdrawFailed,
-        'error',
-      );
-    } finally {
-      setSubmittingWithdraw(false);
     }
   };
 
@@ -716,53 +504,8 @@ export const BuyerWalletHeroAndLedger: React.FC<{
 
   return (
     <div className="space-y-5">
-      {/* TWO TABS — ONLY SHOWN WHEN isSeller === true && sellerStatus === 'approved' */}
-      {hasSellerRole && (
-        <div
-          role="tablist"
-          aria-label="Wallet Switcher"
-          className="bg-white rounded-2xl border border-slate-200/80 p-1.5 inline-flex items-center gap-1.5 w-full sm:w-auto"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWalletTab === 'buyer'}
-            onClick={() => {
-              setWalletTab('buyer');
-              setTxFilter('all');
-            }}
-            className={`flex-1 sm:flex-none h-10 px-5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-              activeWalletTab === 'buyer'
-                ? 'bg-[#0B5ED7] text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Wallet className="w-4 h-4 shrink-0" />
-            <span>Buyer Wallet</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWalletTab === 'seller'}
-            onClick={() => {
-              setWalletTab('seller');
-              setTxFilter('all');
-            }}
-            className={`flex-1 sm:flex-none h-10 px-5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-              activeWalletTab === 'seller'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Store className="w-4 h-4 shrink-0" />
-            <span>Seller Wallet</span>
-          </button>
-        </div>
-      )}
-
-      {/* Card 1: BUYER WALLET (Always shown for non-sellers; shown on Buyer Wallet tab for approved sellers) */}
-      {(!hasSellerRole || activeWalletTab === 'buyer') && (
-        <div className="rounded-2xl bg-gradient-to-br from-[#0A3A82] via-[#0B5ED7] to-[#1D74F5] text-white p-5 sm:p-6 shadow-md relative overflow-hidden">
+      {/* BUYER WALLET CARD */}
+      <div className="rounded-2xl bg-gradient-to-br from-[#0A3A82] via-[#0B5ED7] to-[#1D74F5] text-white p-5 sm:p-6 shadow-md relative overflow-hidden">
           <div className="absolute -right-8 -top-8 w-40 h-40 rounded-full bg-white/10 pointer-events-none" />
           <div className="relative space-y-4">
             <div className="flex items-start justify-between gap-3">
@@ -838,81 +581,8 @@ export const BuyerWalletHeroAndLedger: React.FC<{
             </div>
           </div>
         </div>
-      )}
 
-      {/* Card 2: SELLER WALLET (Completely hidden unless isSeller === true && sellerStatus === 'approved') */}
-      {hasSellerRole && activeWalletTab === 'seller' && (
-        <div className="rounded-2xl bg-gradient-to-br from-[#064E3B] via-[#047857] to-[#10B981] text-white p-5 sm:p-6 shadow-md relative overflow-hidden">
-          <div className="absolute -right-8 -top-8 w-40 h-40 rounded-full bg-white/10 pointer-events-none" />
-          <div className="relative space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider">
-                  <Store className="w-3.5 h-3.5" />
-                  SELLER WALLET
-                </div>
-                <p className="text-[11px] text-emerald-100">
-                  For Earnings Only — Order Complete credits here · Withdrawals ONLY
-                </p>
-              </div>
-            </div>
-
-            {walletLoading ? (
-              <div className="h-9 w-40 bg-white/20 rounded-lg animate-pulse" />
-            ) : (
-              <div>
-                <div className="font-display font-extrabold text-3xl sm:text-4xl tracking-tight tabular-nums" data-no-translate="true">
-                  {formatCurrency(sellerWalletBalance)}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-emerald-100 font-medium tabular-nums mt-1">
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" /> Pending Payout: {formatCurrency(sellerHeldBalance)}
-                  </span>
-                  {currency !== 'PKR' && (
-                    <span dir="ltr">PKR {Math.round(sellerWalletBalance).toLocaleString('en-US')}</span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setWithdrawOpen(true)}
-                className="h-10 px-4 sm:px-5 rounded-xl bg-white text-emerald-800 hover:bg-emerald-50 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-              >
-                <ArrowUpRight className="w-4 h-4" />
-                Withdraw
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('seller')}
-                className="h-10 px-4 sm:px-5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Store className="w-4 h-4" />
-                My Earnings
-              </button>
-            </div>
-
-            <div className="pt-3 border-t border-white/20 text-[11px] text-emerald-50 flex items-center gap-2">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              <span>Withdraw to JazzCash / Easypaisa / Bank from Seller Wallet ONLY.</span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Strict Non-Transfer Separation Notice (ONLY shown when approved seller) */}
-      {hasSellerRole && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 flex items-center gap-2.5 text-xs text-slate-600">
-          <Info className="w-4 h-4 text-[#0B5ED7] shrink-0" />
-          <span>
-            <strong className="text-slate-900">Two Separate Wallets:</strong> Buyer Wallet and Seller Wallet are never combined. Transfers between Buyer Wallet and Seller Wallet are strictly disabled.
-          </span>
-        </div>
-      )}
-
-      {/* Real-Time Transaction History (Scoped Strictly to Active Wallet Tab) */}
+      {/* Real-Time Buyer Wallet Transaction History */}
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -920,25 +590,16 @@ export const BuyerWalletHeroAndLedger: React.FC<{
               {ap.transactionHistory} ({filteredHistory.length})
             </h2>
             <p className="text-xs text-slate-500">
-              {hasSellerRole && activeWalletTab === 'seller'
-                ? 'Seller earnings & payout withdrawals only.'
-                : ap.walletSubtitle}
+              {ap.walletSubtitle}
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {(activeWalletTab === 'seller' && hasSellerRole
-              ? ([
-                  { id: 'all', label: 'All' },
-                  { id: 'seller_earning', label: 'Seller Earnings' },
-                  { id: 'seller_payout', label: 'Seller Withdrawals' },
-                ] as const)
-              : ([
-                  { id: 'all', label: 'All' },
-                  { id: 'topup', label: ap.addMoney },
-                  { id: 'order_payment', label: 'Order Payments' },
-                  { id: 'refund', label: ap.refunded },
-                ] as const)
-            ).map((item) => (
+            {([
+              { id: 'all', label: 'All' },
+              { id: 'topup', label: ap.addMoney },
+              { id: 'order_payment', label: 'Order Payments' },
+              { id: 'refund', label: ap.refunded },
+            ] as const).map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -986,17 +647,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
                       <span className="text-sm font-semibold text-slate-900">
                         {item.title}
                       </span>
-                      {item.walletType && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wide ${
-                            item.walletType === 'seller'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-blue-100 text-[#0B5ED7]'
-                          }`}
-                        >
-                          {item.walletType === 'seller' ? 'Seller Wallet' : 'Buyer Wallet'}
-                        </span>
-                      )}
                       <span
                         className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${renderStatusBadge(
                           item.status,
@@ -1281,191 +931,6 @@ export const BuyerWalletHeroAndLedger: React.FC<{
                   <Plus className="w-3.5 h-3.5" />
                 )}
                 {submittingTopUp ? ap.sending : ap.addMoney}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* PART 2: Manual Withdrawal Modal */}
-      {withdrawOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4">
-          <form
-            onSubmit={handleWithdrawSubmit}
-            className="bg-white rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="font-display font-extrabold text-lg text-slate-900">
-                  Withdraw from Seller Wallet
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Seller Wallet Available: <strong className="text-emerald-700" data-no-translate="true">{formatCurrency(sellerWalletBalance)}</strong>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setWithdrawOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
-                aria-label={ap.close}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {configuredMethods.length === 0 ? (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-                {ap.noWithdrawMethodsConfigured}
-              </div>
-            ) : (
-              <>
-                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 flex items-start gap-2.5 text-xs text-slate-800">
-                  <Info className="w-4 h-4 text-[#0B5ED7] shrink-0 mt-0.5" />
-                  <span>{ap.withdrawMethodNotice}</span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-2">
-                    {ap.selectWithdrawMethod} *
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {configuredMethods.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setWithdrawMethod(m.id)}
-                        className={`h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                          withdrawMethod === m.id
-                            ? 'bg-blue-50 text-[#0B5ED7] border-[#0B5ED7]'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        {localizeMethodLabel(m.id)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="block text-xs font-bold text-slate-800">
-                    {formatAppString(ap.enterWithdrawAmountLabel, {
-                      min: formatCurrency(1),
-                      max: formatCurrency(sellerWalletBalance),
-                    })} *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    step={currencyDecimals === 0 ? '1' : '0.01'}
-                    min={minInputInCurrency}
-                    max={Math.max(minInputInCurrency, maxWithdrawInCurrency)}
-                    value={withdrawAmount}
-                    onChange={(e) => setWithdrawAmount(e.target.value)}
-                    placeholder={formatAppString(ap.enterAmountPlaceholder, { min: formatCurrency(1) })}
-                    dir="ltr"
-                    className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm font-semibold outline-none focus:border-[#0B5ED7]"
-                  />
-                  {currency !== 'PKR' && (
-                    <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-                      <span>{formatAppString(ap.amountInCurrencyHint, { currency })}</span>
-                      {withdrawValidation?.valid && (
-                        <span className="font-semibold text-[#0B5ED7]" dir="ltr">
-                          {formatAppString(ap.storedAsPkrHint, {
-                            amount: withdrawValidation.amount.toLocaleString('en-US'),
-                          })}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {withdrawValidation && !withdrawValidation.valid && (
-                    <div className="text-xs font-semibold text-red-600">
-                      {withdrawValidation.error}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap gap-1.5">
-                    {MANUAL_QUICK_AMOUNTS.map((amtPKR) => {
-                      const valInCurr =
-                        currency === 'PKR'
-                          ? amtPKR
-                          : Math.max(
-                              minInputInCurrency,
-                              Number(convertFromPKR(amtPKR).toFixed(currencyDecimals)),
-                            );
-                      const active = Number(withdrawAmount) === valInCurr;
-                      return (
-                        <button
-                          key={amtPKR}
-                          type="button"
-                          onClick={() => setWithdrawAmount(String(valInCurr))}
-                          data-no-translate="true"
-                          dir="ltr"
-                          className={`h-8 px-2.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#0B5ED7] text-white border-[#0B5ED7]'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                          }`}
-                        >
-                          {formatQuickButtonAmount(amtPKR, currency, currencyRates)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {ap.yourAccountNumber} *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={64}
-                      value={withdrawAccountNumber}
-                      onChange={(e) => setWithdrawAccountNumber(e.target.value)}
-                      placeholder={ap.yourAccountNumberPlaceholder}
-                      dir="ltr"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm font-mono outline-none focus:border-[#0B5ED7]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {ap.yourAccountTitle} *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={120}
-                      value={withdrawAccountTitle}
-                      onChange={(e) => setWithdrawAccountTitle(e.target.value)}
-                      placeholder={ap.yourAccountTitlePlaceholder}
-                      className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={submittingWithdraw}
-                onClick={() => setWithdrawOpen(false)}
-                className="h-9 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {ap.cancel}
-              </button>
-              <button
-                type="submit"
-                disabled={!canSubmitWithdraw}
-                className="h-9 px-5 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {submittingWithdraw ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                )}
-                {submittingWithdraw ? ap.submitting : ap.requestWithdrawal}
               </button>
             </div>
           </form>

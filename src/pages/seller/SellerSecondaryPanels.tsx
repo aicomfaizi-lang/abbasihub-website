@@ -237,14 +237,26 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
                       {getOrderStatusLabel(o.fulfillmentStatus)}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                      <button
-                        type="button"
-                        onClick={() => onOpenTrackingModal(o, 'shipped')}
-                        className="h-8 px-3 rounded-lg bg-[#0964D8] hover:bg-[#0756BE] text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Truck className="w-3.5 h-3.5" />
-                        {o.trackingNumber ? 'Update Tracking' : 'Ship & Track'}
-                      </button>
+                      {o.fulfillmentStatus === 'packed' ||
+                      o.fulfillmentStatus === 'shipped' ||
+                      o.fulfillmentStatus === 'out_for_delivery' ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenTrackingModal(o, 'shipped')}
+                          className="h-8 px-3 rounded-lg bg-[#0964D8] hover:bg-[#0756BE] text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          {o.fulfillmentStatus === 'packed' ? 'Enter Tracking #' : 'Update Tracking'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab('orders')}
+                          className="h-8 px-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          Mark Packed First
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onOpenOrderDetail(o)}

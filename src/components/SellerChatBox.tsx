@@ -25,14 +25,6 @@ interface SellerChatBoxProps {
   onClose?: () => void;
 }
 
-export function buildWhatsAppDirectUrl(phone: string, text: string): string {
-  let digits = phone.replace(/\D/g, '');
-  if (digits.startsWith('0') && digits.length === 11) {
-    digits = `92${digits.slice(1)}`;
-  }
-  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
-}
-
 export const SellerChatBox: React.FC<SellerChatBoxProps> = ({
   chatId,
   currentUserId,

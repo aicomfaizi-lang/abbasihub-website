@@ -2,6 +2,19 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { doc, onSnapshot } from 'firebase/firestore';
 import { HERO_BANNER_IMAGE, INITIAL_CATEGORIES } from '../data/catalog';
 import { db } from '../lib/firebase';
+import { OFFICIAL_SUPPORT_EMAIL, resolveSupportEmail } from '../lib/supportContact';
+import {
+  DEFAULT_FOOTER_SETTINGS,
+  FOOTER_SETTINGS_STORAGE_KEY,
+  FooterSettingsConfig,
+  normalizeFooterSettings,
+} from '../lib/footerSettings';
+import {
+  BANNER_SETTINGS_STORAGE_KEY,
+  BannerSettingsConfig,
+  DEFAULT_BANNER_SETTINGS,
+  normalizeBannerSettings,
+} from '../lib/bannerSettings';
 import { Category, Product } from '../types/marketplace';
 
 export interface HeaderMenuLink {
@@ -55,13 +68,13 @@ export interface SiteConfig {
     aboutText: string;
     address: string;
     phone: string;
-    whatsapp: string;
+    whatsapp?: string;
     email: string;
     facebook: string;
     instagram: string;
     tiktok: string;
     copyrightText: string;
-    secretAdminText: string;
+    secretAdminText?: string;
   };
   theme: {
     mainColor: string;
@@ -123,7 +136,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
     {
       id: 't3',
       name: 'Usman Tariq',
-      text: 'Great prices and responsive WhatsApp support. I order regularly for my family.',
+      text: 'Great prices and responsive customer support. I order regularly for my family.',
       photo: '',
     },
   ],
@@ -132,12 +145,12 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
     address: 'Islamabad, Pakistan',
     phone: '03168703692',
     whatsapp: '03168703692',
-    email: 'support@abbasihub.pk',
+    email: OFFICIAL_SUPPORT_EMAIL,
     facebook: '',
     instagram: '',
     tiktok: '',
     copyrightText: `© ${new Date().getFullYear()} ABBASIHUB (abbasihub.pk). All rights reserved.`,
-    secretAdminText: 'System Logs',
+    secretAdminText: '',
   },
   theme: {
     mainColor: '#0B5ED7',
@@ -150,6 +163,10 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
 
 interface SiteConfigContextValue {
   config: SiteConfig;
+  footerSettings: FooterSettingsConfig;
+  setFooterSettingsLocal: (next: FooterSettingsConfig) => void;
+  bannerSettings: BannerSettingsConfig;
+  setBannerSettingsLocal: (next: BannerSettingsConfig) => void;
   updateConfig: (updater: (prev: SiteConfig) => SiteConfig) => void;
   resetConfig: () => void;
   hasCustomEdits: boolean;
@@ -179,7 +196,9 @@ function loadInitialConfig(): SiteConfig {
       footer: {
         ...DEFAULT_SITE_CONFIG.footer,
         ...(parsed.footer || {}),
-        secretAdminText: parsed.footer?.secretAdminText?.trim() || 'System Logs',
+        email: resolveSupportEmail(parsed.footer?.email),
+        whatsapp: (parsed.footer?.whatsapp || '').trim() || DEFAULT_SITE_CONFIG.footer.whatsapp,
+        secretAdminText: '',
       },
       theme: { ...DEFAULT_SITE_CONFIG.theme, ...(parsed.theme || {}) },
       categories: Array.isArray(parsed.categories) && parsed.categories.length > 0
@@ -194,8 +213,35 @@ function loadInitialConfig(): SiteConfig {
   }
 }
 
+function loadInitialFooterSettings(fallbackConfig: SiteConfig): FooterSettingsConfig {
+  try {
+    const raw = localStorage.getItem(FOOTER_SETTINGS_STORAGE_KEY);
+    if (!raw) return normalizeFooterSettings(null, fallbackConfig.footer);
+    const parsed = JSON.parse(raw) as Partial<FooterSettingsConfig>;
+    return normalizeFooterSettings(parsed, fallbackConfig.footer);
+  } catch {
+    return normalizeFooterSettings(null, fallbackConfig.footer);
+  }
+}
+
+function loadInitialBannerSettings(): BannerSettingsConfig {
+  try {
+    const raw = localStorage.getItem(BANNER_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_BANNER_SETTINGS;
+    return normalizeBannerSettings(JSON.parse(raw) as Partial<BannerSettingsConfig>);
+  } catch {
+    return DEFAULT_BANNER_SETTINGS;
+  }
+}
+
 export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [config, setConfig] = useState<SiteConfig>(loadInitialConfig);
+  const [footerSettings, setFooterSettings] = useState<FooterSettingsConfig>(() =>
+    loadInitialFooterSettings(loadInitialConfig()),
+  );
+  const [bannerSettings, setBannerSettings] = useState<BannerSettingsConfig>(
+    loadInitialBannerSettings,
+  );
   const [hasCustomEdits, setHasCustomEdits] = useState<boolean>(() => {
     try {
       return !!localStorage.getItem(STORAGE_KEY);
@@ -234,6 +280,76 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             }
             return next;
           });
+        }
+      },
+      () => {
+        // ignore offline/network errors silently
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  // Listen to Firestore config/footerSettings so Admin Footer edits apply live across all visitors
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'config', 'footerSettings'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const normalized = normalizeFooterSettings(snap.data() as Partial<FooterSettingsConfig>);
+        setFooterSettings(normalized);
+        try {
+          localStorage.setItem(FOOTER_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // ignore storage errors
+        }
+        setConfig((prev) => {
+          const nextFooter = {
+            ...prev.footer,
+            aboutText: normalized.aboutText,
+            address: normalized.address,
+            phone: normalized.phone,
+            whatsapp: normalized.whatsappNumber,
+            email: normalized.email,
+            copyrightText: normalized.copyrightText,
+          };
+          if (
+            prev.footer.aboutText === nextFooter.aboutText &&
+            prev.footer.address === nextFooter.address &&
+            prev.footer.phone === nextFooter.phone &&
+            prev.footer.whatsapp === nextFooter.whatsapp &&
+            prev.footer.email === nextFooter.email &&
+            prev.footer.copyrightText === nextFooter.copyrightText
+          ) {
+            return prev;
+          }
+          const next: SiteConfig = { ...prev, footer: nextFooter };
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore storage errors
+          }
+          return next;
+        });
+      },
+      () => {
+        // ignore offline/network errors silently
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  // Listen to Firestore config/bannerSettings so Flash Deal & Hero overlay edits apply live
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'config', 'bannerSettings'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const normalized = normalizeBannerSettings(snap.data() as Partial<BannerSettingsConfig>);
+        setBannerSettings(normalized);
+        try {
+          localStorage.setItem(BANNER_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // ignore storage errors
         }
       },
       () => {
@@ -332,18 +448,73 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setHasCustomEdits(true);
   }, []);
 
+  const setFooterSettingsLocal = useCallback((nextRaw: FooterSettingsConfig) => {
+    const normalized = normalizeFooterSettings(nextRaw);
+    setFooterSettings(normalized);
+    try {
+      localStorage.setItem(FOOTER_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore storage errors
+    }
+    setConfig((prev) => {
+      const next: SiteConfig = {
+        ...prev,
+        footer: {
+          ...prev.footer,
+          aboutText: normalized.aboutText,
+          address: normalized.address,
+          phone: normalized.phone,
+          whatsapp: normalized.whatsappNumber,
+          email: normalized.email,
+          copyrightText: normalized.copyrightText,
+        },
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const setBannerSettingsLocal = useCallback((nextRaw: BannerSettingsConfig) => {
+    const normalized = normalizeBannerSettings(nextRaw);
+    setBannerSettings(normalized);
+    try {
+      localStorage.setItem(BANNER_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const resetConfig = useCallback(() => {
     setConfig(DEFAULT_SITE_CONFIG);
+    setFooterSettings(DEFAULT_FOOTER_SETTINGS);
+    setBannerSettings(DEFAULT_BANNER_SETTINGS);
     setHasCustomEdits(false);
     try {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(FOOTER_SETTINGS_STORAGE_KEY);
+      localStorage.removeItem(BANNER_SETTINGS_STORAGE_KEY);
     } catch {
       // ignore
     }
   }, []);
 
   return (
-    <SiteConfigContext.Provider value={{ config, updateConfig, resetConfig, hasCustomEdits }}>
+    <SiteConfigContext.Provider
+      value={{
+        config,
+        footerSettings,
+        setFooterSettingsLocal,
+        bannerSettings,
+        setBannerSettingsLocal,
+        updateConfig,
+        resetConfig,
+        hasCustomEdits,
+      }}
+    >
       {children}
     </SiteConfigContext.Provider>
   );

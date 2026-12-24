@@ -1,14 +1,51 @@
 import { AccountRole, AppMode, AppView, SellerStatus, UserRole } from '../types/marketplace';
 
 /**
- * Dual-role model with strict Seller visibility:
- *   - Super Admin: roles = ['super_admin'] ONLY -> /admin ONLY (cannot be buyer or seller)
- *   - Buyer:       isSeller = false, sellerStatus = 'none' -> Buyer Mode ONLY (NO Seller Mode/Wallet)
- *   - Pending:     isSeller = false, sellerStatus = 'pending' -> Buyer Mode + Pending Banner ONLY
- *   - Dual Role:   isSeller = true AND sellerStatus = 'approved' -> roles = ['buyer', 'seller']
- *                  Default mode after login = 'buyer'. Can toggle [ Buyer Mode | Seller Mode ].
+ * Account Role & Workspace Mode Routing:
+ *   - Super Admin: role = 'super_admin' -> /admin ONLY
+ *   - Authorized Seller: has approved seller store -> can access Seller Mode (/seller) AND switch to Buyer Mode without logout
+ *   - Pending Seller: role = 'seller' / pending -> can view /become-seller status & Buyer Mode; blocked from Seller Dashboard operational features
+ *   - Buyer: role = 'buyer' -> Buyer Mode ONLY (blocked from /seller; can register via /become-seller)
  */
 export type PrimaryRole = 'super_admin' | 'seller' | 'buyer';
+
+const ACTIVE_MODE_STORAGE_KEY = 'abbasihub_active_mode_v1';
+
+export function getSavedActiveMode(uid?: string | null): AppMode | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (uid) {
+      const perUser = localStorage.getItem(`${ACTIVE_MODE_STORAGE_KEY}_${uid}`);
+      if (perUser === 'buyer' || perUser === 'seller') return perUser;
+    }
+    const fallback = localStorage.getItem(ACTIVE_MODE_STORAGE_KEY);
+    if (fallback === 'buyer' || fallback === 'seller') return fallback;
+  } catch {
+    // ignore storage access issues
+  }
+  return null;
+}
+
+export function saveActiveModePreference(mode: AppMode, uid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(ACTIVE_MODE_STORAGE_KEY, mode);
+    if (uid) {
+      localStorage.setItem(`${ACTIVE_MODE_STORAGE_KEY}_${uid}`, mode);
+    }
+  } catch {
+    // ignore storage access issues
+  }
+}
+
+export function clearSavedActiveMode(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(ACTIVE_MODE_STORAGE_KEY);
+  } catch {
+    // ignore storage access issues
+  }
+}
 
 const VIEW_TO_PATH: Record<AppView, string> = {
   home: '/',
@@ -53,6 +90,19 @@ const PATH_TO_VIEW: Array<[string, AppView]> = [
   ['/signup', 'signup'],
   ['/forgot-password', 'forgot-password'],
 ];
+
+export const BUYER_MODE_VIEWS = new Set<AppView>([
+  'home',
+  'category',
+  'product',
+  'seller-store',
+  'cart',
+  'checkout',
+  'account',
+  'wishlist',
+  'compare',
+  'track-order',
+]);
 
 export function pathToView(pathname: string): AppView {
   const clean = (pathname || '/').trim().toLowerCase().replace(/\/+$/, '') || '/';
@@ -108,7 +158,7 @@ export function resolveSellerVisibility(params: {
 
   const hasExplicitFlag = typeof isSeller === 'boolean' || typeof sellerStatus === 'string';
   if (hasExplicitFlag) {
-    if (isSeller === true && sellerStatus === 'approved') {
+    if ((isSeller === true && sellerStatus === 'approved') || ownsApprovedSellerStore) {
       return { isSellerApproved: true, sellerStatus: 'approved' };
     }
     if (sellerStatus === 'pending' || pendingSeller || profileRole === 'pending_seller') {
@@ -117,11 +167,9 @@ export function resolveSellerVisibility(params: {
     return { isSellerApproved: false, sellerStatus: 'none' };
   }
 
-  // Legacy fallback only for old user docs that do not yet store isSeller/sellerStatus
   if (
     ownsApprovedSellerStore ||
     profileRole === 'approved_seller' ||
-    profileRole === 'seller' ||
     (Array.isArray(profileRoles) && profileRoles.includes('seller'))
   ) {
     return { isSellerApproved: true, sellerStatus: 'approved' };
@@ -175,17 +223,18 @@ export function resolveUserRoles(params: {
     return ['super_admin'];
   }
 
-  const visibility = resolveSellerVisibility({
-    isSeller,
-    sellerStatus,
-    pendingSeller,
-    profileRole,
-    profileRoles,
-    ownsApprovedSellerStore,
-  });
-
-  if (visibility.isSellerApproved) {
-    return ['buyer', 'seller'];
+  if (
+    profileRole === 'seller' ||
+    profileRole === 'approved_seller' ||
+    profileRole === 'pending_seller' ||
+    isSeller === true ||
+    sellerStatus === 'approved' ||
+    sellerStatus === 'pending' ||
+    pendingSeller === true ||
+    ownsApprovedSellerStore === true ||
+    (Array.isArray(profileRoles) && profileRoles.includes('seller'))
+  ) {
+    return ['seller'];
   }
 
   return ['buyer'];
@@ -219,63 +268,132 @@ export function resolvePrimaryRole(params: {
     ownsApprovedSellerStore: params.ownsApprovedSellerStore ?? params.ownsSellerStore,
   });
   if (roles.includes('super_admin')) return 'super_admin';
-  // Default landing/primary role for dual-role users is 'buyer' (Buyer Mode).
+  if (roles.includes('seller')) return 'seller';
   return 'buyer';
 }
 
-export function getDefaultViewForRole(role: PrimaryRole, mode: AppMode = 'buyer'): AppView {
+export function getDefaultViewForRole(role: PrimaryRole, mode?: AppMode): AppView {
   if (role === 'super_admin') return 'admin-dashboard';
-  if (mode === 'seller') return 'seller-dashboard';
+  if (role === 'seller') {
+    return mode === 'buyer' ? 'home' : 'seller-dashboard';
+  }
   return 'home';
 }
 
 /**
- * Returns a forced redirect target + user-facing message when a signed-in user
- * tries to access a view that their role array does not permit.
+ * Protects Admin & Seller routes while enabling authorized Sellers to seamlessly
+ * switch between Buyer Mode and Seller Mode without logging out.
  */
 export function getRoleGuardRedirect(
   targetView: AppView,
   roles: AccountRole[] | PrimaryRole,
   isSignedIn: boolean,
+  sellerApproved?: boolean,
 ): { redirectTo: AppView; message: string } | null {
-  if (!isSignedIn) return null;
+  if (!isSignedIn) {
+    if (targetView === 'seller-dashboard') {
+      return {
+        redirectTo: 'login',
+        message: 'Please sign in with an authorized Seller account to access the Seller Dashboard.',
+      };
+    }
+    return null;
+  }
 
   const roleList: AccountRole[] = Array.isArray(roles)
     ? roles
     : roles === 'super_admin'
       ? ['super_admin']
       : roles === 'seller'
-        ? ['buyer', 'seller']
+        ? ['seller']
         : ['buyer'];
 
   const isSuperAdmin = roleList.includes('super_admin');
   const isSeller = roleList.includes('seller');
 
+  // Allow /admin ('admin-dashboard') to render Admin Login or Access Denied screen
+  if (targetView === 'admin-dashboard') {
+    return null;
+  }
+
   if (isSuperAdmin) {
-    if (targetView !== 'admin-dashboard') {
+    return {
+      redirectTo: 'admin-dashboard',
+      message: 'Admins cannot access Buyer Wallet',
+    };
+  }
+
+  // Protect Seller Dashboard route from unauthorized users
+  if (targetView === 'seller-dashboard') {
+    if (!isSeller) {
       return {
-        redirectTo: 'admin-dashboard',
-        message: 'Admins cannot access Buyer Wallet',
+        redirectTo: 'home',
+        message: 'Seller authorization required. Register as a seller to access the Seller Dashboard.',
+      };
+    }
+    if (sellerApproved === false) {
+      return {
+        redirectTo: 'seller-onboarding',
+        message: 'Your seller application is pending Admin approval before accessing Seller Mode.',
       };
     }
     return null;
   }
 
-  // Non-admins can NEVER open /admin
-  if (targetView === 'admin-dashboard') {
+  if (targetView === 'seller-onboarding' && isSeller && sellerApproved === true) {
+    return {
+      redirectTo: 'seller-dashboard',
+      message: 'Your seller store is already approved.',
+    };
+  }
+
+  if (targetView === 'login' || targetView === 'signup' || targetView === 'forgot-password') {
+    if (isSeller && sellerApproved !== false) {
+      return {
+        redirectTo: 'seller-dashboard',
+        message: 'You are already signed in to your account.',
+      };
+    }
     return {
       redirectTo: 'home',
-      message: 'Only Super Admin can access the Admin Panel.',
+      message: 'You are already signed in to your account.',
     };
   }
 
-  // Only approved sellers can open /seller
-  if (targetView === 'seller-dashboard' && !isSeller) {
-    return {
-      redirectTo: 'seller-onboarding',
-      message: 'Apply to become a seller and wait for Admin approval to unlock Seller Mode.',
-    };
-  }
-
+  // Signed-in authorized Sellers (switching to Buyer Mode) and Buyers are allowed on all Buyer views.
   return null;
+}
+
+export type BottomNavRole = 'buyer' | 'seller' | 'none';
+
+export const BUYER_BOTTOM_NAV_IDS = [
+  'home',
+  'categories',
+  'wishlist',
+  'cart',
+  'account',
+] as const;
+
+export const SELLER_BOTTOM_NAV_IDS = [
+  'dashboard',
+  'products',
+  'add-product',
+  'orders',
+  'account',
+] as const;
+
+export function resolveBottomNavRole(params: {
+  isAdmin: boolean;
+  view: AppView;
+  activeMode: AppMode;
+  hasSellerRole: boolean;
+}): BottomNavRole {
+  const { isAdmin, view, activeMode, hasSellerRole } = params;
+  if (isAdmin || view === 'admin-dashboard' || view === 'seller-onboarding') {
+    return 'none';
+  }
+  if (view === 'seller-dashboard' || (activeMode === 'seller' && hasSellerRole)) {
+    return 'seller';
+  }
+  return 'buyer';
 }

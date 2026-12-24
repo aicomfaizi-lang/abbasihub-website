@@ -43,6 +43,7 @@ import {
   validateProductImageList,
 } from '../../lib/productImages';
 import { exportToCsv, formatPkr } from '../../lib/adminPermissions';
+import { isDemoProductRecord } from '../../data/demoCatalog';
 import {
   BrandRecord,
   Category,
@@ -513,6 +514,11 @@ export const ProductManagementPanel: React.FC<{
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editing && isDemoProductRecord(editing)) {
+      showToast('Demo products are display-only and separate from real products.', 'info');
+      setModalOpen(false);
+      return;
+    }
     if (form.title.trim().length < 2) {
       showToast('Product title must be at least 2 characters.', 'error');
       return;
@@ -584,6 +590,11 @@ export const ProductManagementPanel: React.FC<{
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
+    if (isDemoProductRecord(deleteTarget)) {
+      showToast('Demo products are hidden automatically when Demo Mode is OFF.', 'info');
+      setDeleteTarget(null);
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'products', deleteTarget.id));
       await onLog('product_deleted', 'product', deleteTarget.id, `Deleted product "${deleteTarget.title}"`);

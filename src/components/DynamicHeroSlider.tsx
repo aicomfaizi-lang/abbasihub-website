@@ -3,6 +3,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { ArrowRight, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { hydrateHeroSliderConfig } from '../lib/externalImageUpload';
+import { buildBannerOverlayBackground } from '../lib/bannerSettings';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { HERO_BANNER_IMAGE } from '../data/catalog';
@@ -56,7 +57,11 @@ function handleBannerLink(
 
 export const DynamicHeroSlider: React.FC = () => {
   const { navigate, mySellerStore, t } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { config, bannerSettings } = useSiteConfig();
+  const heroOverlayBg = useMemo(
+    () => buildBannerOverlayBackground(bannerSettings.hero, 'to-right'),
+    [bannerSettings.hero],
+  );
 
   const [sliderConfig, setSliderConfig] = useState<HeroSliderConfig | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -311,7 +316,13 @@ export const DynamicHeroSlider: React.FC = () => {
 
               {hasTextOverlay && (
                 <>
-                  <div className="absolute inset-0 bg-gradient-to-r from-[#E0EEFF]/95 via-[#E8F2FF]/80 dark:from-slate-950/95 dark:via-slate-900/85 to-transparent md:w-[68%]" />
+                  <div
+                    aria-hidden="true"
+                    className={`absolute inset-0 pointer-events-none ${
+                      bannerSettings.hero.gradientEnabled ? 'md:w-[70%]' : ''
+                    }`}
+                    style={{ background: heroOverlayBg }}
+                  />
 
                   {/* Text overlay */}
                   <div

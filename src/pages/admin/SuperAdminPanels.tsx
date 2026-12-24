@@ -47,6 +47,7 @@ import {
   SellerStore,
   SellerVerification,
 } from '../../types/marketplace';
+import { getEffectivePaymentStatus, getOrderPaymentStatusBadge } from '../../lib/manualPayments';
 
 const formatPkr = (amount: number) => `Rs ${Math.round(amount || 0).toLocaleString()}`;
 
@@ -61,20 +62,82 @@ export const WebsiteControlsCard: React.FC<{
   demoMode?: boolean;
   togglingDemoMode?: boolean;
   onToggleDemoMode?: (next: boolean) => Promise<void>;
-}> = () => (
-  <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900">
-        <SlidersHorizontal className="w-4 h-4 text-[#0B5ED7]" />
-        <span>Website Data Source</span>
+}> = ({ demoMode = false, togglingDemoMode = false, onToggleDemoMode }) => (
+  <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-1">
+        <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900">
+          <SlidersHorizontal className="w-4 h-4 text-[#0B5ED7]" />
+          <span>Demo Mode (Website Settings)</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+              demoMode
+                ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+            }`}
+          >
+            {demoMode
+              ? 'Demo Mode ON - Showing Demo Data'
+              : 'Demo Mode OFF - Showing Real Data Only'}
+          </span>
+        </div>
       </div>
-      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
-        Live Firestore Data Only — Demo Mode Disabled
-      </span>
+
+      {onToggleDemoMode && (
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={demoMode}
+            aria-label="Toggle Demo Mode"
+            disabled={togglingDemoMode}
+            onClick={() => void onToggleDemoMode(!demoMode)}
+            className={`h-9 px-4 rounded-xl text-xs font-extrabold inline-flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 shadow-2xs ${
+              demoMode
+                ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                : 'bg-slate-900 hover:bg-slate-800 text-white'
+            }`}
+          >
+            {togglingDemoMode ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <span
+                className={`w-8 h-4.5 rounded-full p-0.5 flex items-center transition-colors ${
+                  demoMode ? 'bg-slate-950/25 justify-end' : 'bg-white/25 justify-start'
+                }`}
+              >
+                <span className="w-3.5 h-3.5 rounded-full bg-white shadow-xs" />
+              </span>
+            )}
+            <span>{demoMode ? 'ON (Click to Turn OFF)' : 'OFF (Click to Turn ON)'}</span>
+          </button>
+        </div>
+      )}
     </div>
-    <p className="text-xs text-slate-600 leading-relaxed">
-      Sample products, mock sellers, and demo seeding have been permanently removed. Every KPI, chart, product listing, order, and wallet balance reflects live Firestore records only.
-    </p>
+
+    <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 text-xs text-slate-600 leading-relaxed space-y-1">
+      {demoMode ? (
+        <>
+          <div className="font-bold text-amber-800">
+            Demo Mode ON - Showing Demo Data alongside Real Marketplace Data
+          </div>
+          <p>
+            Displaying 3 demo sellers (Karachi Store, Lahore Mart, Islamabad Shop), 20 demo products, 5 reviews per demo product, and display-only demo orders together with approved real stores (like Akbar Mart). Demo data is strictly isolated in <code>demoProducts</code>, <code>demoSellers</code>, <code>demoReviews</code>, and <code>demoOrders</code> — demo orders never enter real <code>orders</code>.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="font-bold text-emerald-800">
+            Demo Mode OFF - Showing Real Data Only
+          </div>
+          <p>
+            All demo products, demo sellers, demo reviews, and demo orders are hidden. Only real approved stores (like Akbar Mart) and live Firestore records are shown. Saved in Firestore <code>settings/websiteSettings</code>.
+          </p>
+        </>
+      )}
+    </div>
   </section>
 );
 
@@ -103,6 +166,9 @@ export const SuperAdminOverviewPanel: React.FC<{
   products,
   payouts,
   disputes,
+  demoMode,
+  togglingDemoMode,
+  onToggleDemoMode,
   onGoToTab,
   onRefreshAll,
   loading,
@@ -154,7 +220,11 @@ export const SuperAdminOverviewPanel: React.FC<{
       </div>
 
       {/* Live Firestore Data Mode */}
-      <WebsiteControlsCard />
+      <WebsiteControlsCard
+        demoMode={demoMode}
+        togglingDemoMode={togglingDemoMode}
+        onToggleDemoMode={onToggleDemoMode}
+      />
 
       {/* Primary 4 KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -449,7 +519,7 @@ export const SuperAdminSellersPanel: React.FC<{
             <thead>
               <tr>
                 <th className={thCls}>Store</th>
-                <th className={thCls}>City / WhatsApp</th>
+                <th className={thCls}>City</th>
                 <th className={thCls}>Commission</th>
                 <th className={thCls}>Status</th>
                 <th className={`${thCls} text-right`}>Actions</th>
@@ -488,7 +558,7 @@ export const SuperAdminSellersPanel: React.FC<{
                       </td>
                       <td className={tdCls}>
                         <div>{s.city || '—'}</div>
-                        <div className="text-[11px] text-slate-400">{s.whatsappNumber || 'No WhatsApp'}</div>
+                        <div className="text-[11px] text-slate-400">{s.country || 'Pakistan'}</div>
                       </td>
                       <td className={`${tdCls} font-semibold tabular-nums`}>{s.commissionRate ?? 10}%</td>
                       <td className={tdCls}>
@@ -620,7 +690,6 @@ export const SuperAdminSellersPanel: React.FC<{
               <div className="p-3.5 rounded-xl bg-slate-50 space-y-1">
                 <div className="font-bold text-slate-900 uppercase text-[11px]">Store Info</div>
                 <div><strong>City:</strong> {detailSeller.city}</div>
-                <div><strong>WhatsApp:</strong> {detailSeller.whatsappNumber || 'Not set'}</div>
                 <div><strong>Tagline:</strong> {detailSeller.tagline}</div>
                 <div><strong>Commission:</strong> {detailSeller.commissionRate ?? 10}%</div>
                 <div><strong>Description:</strong> {detailSeller.description}</div>
@@ -1198,7 +1267,17 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
                     </td>
                     <td className={`${tdCls} uppercase`}>
                       <div>{o.paymentMethod}</div>
-                      <div className="text-[11px] text-slate-400">{o.paymentStatus}</div>
+                      {(() => {
+                        const pBadge = getOrderPaymentStatusBadge(
+                          getEffectivePaymentStatus(o),
+                          o.paymentMethod,
+                        );
+                        return (
+                          <span className={`inline-block mt-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${pBadge.className}`}>
+                            {pBadge.label}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className={`${tdCls} font-bold tabular-nums`}>{formatPkr(o.grandTotal)}</td>
                     <td className={tdCls}>
@@ -1281,7 +1360,20 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
             </div>
             <div className="p-3.5 rounded-xl bg-slate-50 text-xs space-y-1">
               <div><strong>Address:</strong> {selectedOrder.shippingAddress}, {selectedOrder.city}</div>
-              <div><strong>Payment:</strong> {selectedOrder.paymentMethod.toUpperCase()} ({selectedOrder.paymentStatus})</div>
+              <div>
+                <strong>Payment:</strong> {selectedOrder.paymentMethod.toUpperCase()}{' '}
+                {(() => {
+                  const pBadge = getOrderPaymentStatusBadge(
+                    getEffectivePaymentStatus(selectedOrder),
+                    selectedOrder.paymentMethod,
+                  );
+                  return (
+                    <span className={`ml-1 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${pBadge.className}`}>
+                      {pBadge.label}
+                    </span>
+                  );
+                })()}
+              </div>
               <div><strong>Status:</strong> {selectedOrder.orderStatus.toUpperCase()}</div>
             </div>
             <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
@@ -1858,8 +1950,6 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
   setFreeShippingThreshold: (v: number) => void;
   commissionRate: number;
   setCommissionRate: (v: number) => void;
-  whatsappOrderNumber: string;
-  setWhatsappOrderNumber: (v: string) => void;
   onSaveSettings: () => Promise<void>;
   onSaveCategory: (cat: Category, isEdit: boolean) => Promise<void>;
   onDeleteCategory: (catId: string) => Promise<void>;
@@ -1871,8 +1961,6 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
   setFreeShippingThreshold,
   commissionRate,
   setCommissionRate,
-  whatsappOrderNumber,
-  setWhatsappOrderNumber,
   onSaveSettings,
   onSaveCategory,
   onDeleteCategory,
@@ -1941,7 +2029,7 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
         <div className="font-display font-bold text-sm text-slate-900 flex items-center gap-2">
           <Truck className="w-4 h-4 text-[#0B5ED7]" /> Delivery Charges &amp; Commission Settings
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
               Default Delivery Charge (Rs)
@@ -1976,16 +2064,6 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
               max={50}
               value={commissionRate}
               onChange={(e) => setCommissionRate(Number(e.target.value))}
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Order WhatsApp Number
-            </label>
-            <input
-              value={whatsappOrderNumber}
-              onChange={(e) => setWhatsappOrderNumber(e.target.value)}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
             />
           </div>

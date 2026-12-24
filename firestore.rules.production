@@ -39,8 +39,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isNotDeactivatedAdmin() {
+      return !exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', true) == true;
+    }
+
     function isSuperAdmin() {
-      return isSignedIn() && (
+      return isSignedIn() && isNotDeactivatedAdmin() && (
         request.auth.token.get('super_admin', false) == true ||
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'super_admin' &&
@@ -49,11 +54,21 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() && (
+      return isSignedIn() && isNotDeactivatedAdmin() && (
         request.auth.token.get('super_admin', false) == true ||
         request.auth.token.get('admin', false) == true ||
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
+      );
+    }
+
+    function hasAdminMenu(menuId) {
+      return isSignedIn() && isNotDeactivatedAdmin() && (
+        isSuperAdmin() || (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true &&
+          menuId in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('permissions', [])
+        )
       );
     }
 
@@ -62,7 +77,7 @@ service cloud.firestore {
         && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
         && data.displayName is string && data.displayName.size() <= 120
         && data.email is string && data.email.size() <= 180
-        && data.role in ['buyer', 'seller', 'approved_seller', 'admin', 'super_admin'];
+        && data.role in ['buyer', 'pending_seller', 'seller', 'approved_seller', 'admin', 'super_admin'];
     }
 
     function isValidSeller(data) {
@@ -91,7 +106,8 @@ service cloud.firestore {
         && data.categoryId is string && data.categoryId.size() <= 80
         && data.price is number && data.price >= 0 && data.price <= 50000000
         && data.stock is number && data.stock >= 0 && data.stock <= 1000000
-        && data.status in ['active', 'draft', 'archived'];
+        && data.status in ['active', 'draft', 'archived']
+        && (!('images' in data) || (data.images is list && data.images.size() <= 6));
     }
 
     function isValidReview(data) {
@@ -100,7 +116,9 @@ service cloud.firestore {
         && isValidId(data.productId)
         && data.buyerId is string && data.buyerId.size() <= 128
         && data.rating is number && data.rating >= 1 && data.rating <= 5
-        && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 1000;
+        && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 1000
+        && (!('sellerReply' in data) || (data.sellerReply is string && data.sellerReply.size() <= 600))
+        && (!('sellerRepliedAt' in data) || (data.sellerRepliedAt is string && data.sellerRepliedAt.size() <= 64));
     }
 
     function isValidDispute(data) {
@@ -108,6 +126,8 @@ service cloud.firestore {
         && isValidId(data.id)
         && isValidId(data.orderId)
         && data.buyerId is string && data.buyerId.size() <= 128
+        && (!('sellerId' in data) || isValidId(data.sellerId))
+        && (!('sellerOwnerId' in data) || (data.sellerOwnerId is string && data.sellerOwnerId.size() <= 128))
         && data.type in ['return', 'refund', 'complaint']
         && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
         && data.status in ['open', 'investigating', 'resolved', 'rejected', 'escalated'];
@@ -139,13 +159,33 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(userId) && isValidUser(incoming())
         && request.auth.uid == userId
         && incoming().uid == userId
-        && incoming().role == 'buyer';
+        && incoming().role in ['buyer', 'seller', 'pending_seller']
+        && incoming().get('isSeller', false) == false
+        && incoming().get('buyerWalletBalance', 0) == 0
+        && incoming().get('sellerWalletBalance', 0) == 0
+        && incoming().get('sellerHeldBalance', 0) == 0;
       allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) && (
         isAdmin() || (
           request.auth.uid == userId
           && incoming().uid == existing().uid
-          && incoming().role == existing().role
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'city', 'address', 'postalCode', 'photoURL', 'updatedAt'])
+          && (
+            (
+              incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'phone', 'city', 'address', 'postalCode',
+                'photoURL', 'language', 'currency', 'country', 'updatedAt'
+              ])
+            ) || (
+              existing().role in ['buyer', 'seller', 'pending_seller']
+              && incoming().role in ['seller', 'pending_seller']
+              && (incoming().role == existing().role || existing().role in ['buyer', 'pending_seller'])
+              && incoming().get('isSeller', false) == false
+              && incoming().get('sellerStatus', 'pending') == 'pending'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'role', 'pendingSeller', 'isSeller', 'sellerStatus', 'updatedAt'
+              ])
+            )
+          )
         )
       );
       allow delete: if isSuperAdmin();
@@ -221,9 +261,16 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /products/{productId} {
       allow get: if isValidId(productId) && (
-        resource == null || resource.data.status == 'active' || (isSignedIn() && resource.data.ownerId == request.auth.uid) || isAdmin()
+        resource == null ||
+        (resource.data.status == 'active' &&
+          resource.data.get('moderationStatus', 'approved') != 'rejected' &&
+          resource.data.get('moderationStatus', 'approved') != 'suspended') ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin()
       );
-      allow list: if resource.data.status == 'active'
+      allow list: if (resource.data.status == 'active' &&
+          resource.data.get('moderationStatus', 'approved') != 'rejected' &&
+          resource.data.get('moderationStatus', 'approved') != 'suspended')
         || (isSignedIn() && resource.data.ownerId == request.auth.uid)
         || isAdmin();
       allow create: if isSignedIn() && isValidId(productId) && isValidProduct(incoming())
@@ -239,7 +286,7 @@ service cloud.firestore {
         && incoming().sellerId == existing().sellerId
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'sku', 'categoryId', 'categoryName', 'brand', 'sellerName', 'price', 'previousPrice',
-          'stock', 'status', 'imageUrl', 'visualKey', 'description', 'specifications',
+          'stock', 'status', 'imageUrl', 'images', 'visualKey', 'description', 'specifications',
           'variants', 'shippingFee', 'deliveryEstimate', 'isDeal', 'updatedAt'
         ]);
       allow delete: if isAdmin() || (isSignedIn() && resource != null && existing().ownerId == request.auth.uid);
@@ -277,21 +324,77 @@ service cloud.firestore {
     }
 
     match /payoutRequests/{payoutId} {
-      allow get: if isSignedIn() && isValidId(payoutId) && (isAdmin() || (resource != null && resource.data.ownerId == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(payoutId) && (hasAdminMenu('commission-payout') || isAdmin() || (resource != null && resource.data.ownerId == request.auth.uid));
+      allow list: if hasAdminMenu('commission-payout') || isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
       allow create, update, delete: if false; // Trusted requestSellerPayout / adminProcessPayout functions only
     }
 
-    // Idempotency lock collections (Server Admin SDK only)
+    match /wallet_topups/{topupId} {
+      allow get: if isSignedIn() && isValidId(topupId) && (hasAdminMenu('payments') || isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+      allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false; // Trusted requestWalletTopUp / adminApproveWalletTopUp functions only
+    }
+
+    match /wallet_withdrawals/{withdrawId} {
+      allow get: if isSignedIn() && isValidId(withdrawId) && (hasAdminMenu('payments') || isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+      allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /wallet_transactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (hasAdminMenu('payments') || isAdmin() || (resource != null && resource.data.userId == request.auth.uid));
+      allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false; // Trusted Cloud Functions ledger only
+    }
+
+    // Idempotency & Duplicate TID lock collections (Server Admin SDK only)
     match /orderIdempotency/{lockId} { allow read, write: if false; }
     match /walletTxIdempotency/{lockId} { allow read, write: if false; }
     match /payoutIdempotency/{lockId} { allow read, write: if false; }
+    match /walletTopupTxLocks/{txLockId} { allow read, write: if false; }
 
     // -----------------------------------------------------------------------
     // Supporting Collections
     // -----------------------------------------------------------------------
     match /categories/{categoryId} { allow get, list: if true; allow write: if isAdmin(); }
     match /config/{docId} { allow get, list: if true; allow write: if isAdmin(); }
+    match /settings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId)
+        && (!('demoMode' in incoming()) || incoming().demoMode is bool);
+      allow delete: if isSuperAdmin() && isValidId(docId);
+    }
+    match /demoSellers/{sellerId} {
+      allow get: if isValidId(sellerId);
+      allow list: if resource.data.status == 'approved' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming());
+      allow delete: if isAdmin() && isValidId(sellerId);
+    }
+    match /demoProducts/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.status == 'active' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(productId) && isValidProduct(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+    match /demoReviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if resource.data.productId is string || isAdmin();
+      allow create, update: if isAdmin() && isValidId(reviewId) && isValidReview(incoming());
+      allow delete: if isAdmin() && isValidId(reviewId);
+    }
+    match /demoOrders/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || isSignedIn() || (resource != null && resource.data.get('isDemo', false) == true));
+      allow list: if isAdmin() || resource.data.get('isDemo', false) == true;
+      allow create, update: if isAdmin() && isValidId(orderId) && isValidOrder(incoming()) && incoming().get('isDemo', false) == true;
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+    match /demoSellerOrders/{sellerOrderId} {
+      allow get: if isValidId(sellerOrderId) && (isAdmin() || isSignedIn());
+      allow list: if isAdmin() || resource.data.sellerId in ['demo-seller-karachi', 'demo-seller-lahore', 'demo-seller-islamabad'];
+      allow create, update: if isAdmin() && isValidId(sellerOrderId) && isValidSellerOrder(incoming());
+      allow delete: if isAdmin() && isValidId(sellerOrderId);
+    }
     match /paymentSettings/{docId} {
       allow get: if isValidId(docId) && (docId != 'secrets' || isAdmin());
       allow list, write: if isAdmin();
@@ -311,15 +414,26 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming())
         && incoming().buyerId == request.auth.uid;
-      allow update: if isAdmin();
+      allow update: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming()) && (
+        hasAdminMenu('reviews') || isAdmin() || (
+          exists(/databases/$(database)/documents/products/$(existing().productId))
+          && get(/databases/$(database)/documents/products/$(existing().productId)).data.get('ownerId', '') == request.auth.uid
+          && incoming().buyerId == existing().buyerId
+          && incoming().rating == existing().rating
+          && incoming().comment == existing().comment
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sellerReply', 'sellerRepliedAt', 'updatedAt'])
+        )
+      );
       allow delete: if isAdmin() || (isSignedIn() && resource != null && existing().buyerId == request.auth.uid);
     }
 
     match /disputes/{disputeId} {
-      allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.buyerId == request.auth.uid);
+      allow get, list: if hasAdminMenu('returns') || hasAdminMenu('disputes') || isAdmin()
+        || (isSignedIn() && resource != null && (resource.data.buyerId == request.auth.uid || resource.data.get('sellerOwnerId', '') == request.auth.uid));
       allow create: if isSignedIn() && isValidId(disputeId) && isValidDispute(incoming())
         && incoming().buyerId == request.auth.uid && incoming().status == 'open';
-      allow update, delete: if isAdmin();
+      allow update: if hasAdminMenu('returns') || hasAdminMenu('disputes') || isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     match /carts/{userId} {
@@ -369,7 +483,15 @@ service cloud.firestore {
 
     match /notifications/{notifId} {
       allow get, list: if isAdmin() || (isSignedIn() && (resource.data.audience == 'all' || resource.data.recipientId == request.auth.uid));
-      allow create, delete: if isAdmin();
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && isValidId(notifId)
+        && incoming().get('audience', '') == 'admin'
+        && incoming().get('type', '') == 'seller_registration'
+        && incoming().get('recipientId', '') == request.auth.uid
+        && incoming().get('recipientEmail', '') == 'faiziabbas51214@gmail.com'
+      );
+      allow delete: if isAdmin();
       allow update: if isAdmin() || (isSignedIn() && resource != null && existing().recipientId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']));
     }
 
@@ -408,6 +530,20 @@ service cloud.firestore {
       allow get, list: if isAdmin() || (isSignedIn() && resource != null && resource.data.sellerOwnerId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(logId) && incoming().actorId == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    match /paymentTransactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (
+        hasAdminMenu('payments') || hasAdminMenu('orders') || isAdmin() || (resource != null && resource.data.buyerId == request.auth.uid)
+      );
+      allow list: if hasAdminMenu('payments') || hasAdminMenu('orders') || isAdmin()
+        || (isSignedIn() && resource.data.buyerId == request.auth.uid);
+      allow create, update: if hasAdminMenu('payments') || hasAdminMenu('orders') || isSuperAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /paymentCallbackLocks/{lockId} {
+      allow read, write: if false;
     }
   }
 }

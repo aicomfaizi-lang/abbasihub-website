@@ -4,13 +4,12 @@ import {
   CheckCircle2,
   Database,
   Download,
-  ExternalLink,
   Printer,
   ShieldCheck,
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { db, WHATSAPP_ORDER_NUMBER } from '../../lib/firebase';
+import { db } from '../../lib/firebase';
 import { formatPrice } from '../../data/catalog';
 import {
   Category,
@@ -124,7 +123,6 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
         {
           defaultCommissionRate: defaultCommission,
           freeShippingThreshold: Number(freeShipMin) || 10000,
-          whatsappOrderNumber: WHATSAPP_ORDER_NUMBER,
           updatedAt: new Date().toISOString(),
         },
         { merge: true },
@@ -641,9 +639,6 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
       <div className={cardCls}>
         <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 font-display font-bold text-base text-slate-900 dark:text-white flex items-center justify-between">
           <span>{section === 'returns' ? 'Returns & Refunds' : 'Customer Support Tickets'} ({disputes.length})</span>
-          <a href={`https://wa.me/92${WHATSAPP_ORDER_NUMBER.slice(1)}`} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-emerald-600 flex items-center gap-1 hover:underline">
-            WhatsApp Support <ExternalLink className="w-3 h-3" />
-          </a>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[620px]">
@@ -756,7 +751,6 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm pt-2">
             {[
               { name: 'Cash on Delivery (COD)', status: 'Operational', ok: true },
-              { name: `WhatsApp Orders (${WHATSAPP_ORDER_NUMBER})`, status: 'Operational', ok: true },
               { name: 'JazzCash Merchant API', status: 'Pending Merchant Credentials', ok: false },
               { name: 'Easypaisa Merchant API', status: 'Pending Merchant Credentials', ok: false },
               { name: 'Card Gateway & Raast', status: 'Pending Bank/PSP Approval', ok: false },
@@ -783,7 +777,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {[
-            'Super Admin (aicomfaizi@gmail.com)',
+            'Super Admin (faiziabbas51214@gmail.com)',
             'Operations Admin',
             'Seller Manager',
             'Product Manager',

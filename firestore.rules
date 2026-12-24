@@ -31,7 +31,7 @@ service cloud.firestore {
         && request.auth.token.get('email_verified', false) == true
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email.lower() in ['aicomfaizi@gmail.com', 'faiziabbas51214@gmail.com'];
+        && request.auth.token.email.lower() in ['faiziabbas51214@gmail.com'];
     }
 
     function hasSuperAdminClaim() {
@@ -45,26 +45,37 @@ service cloud.firestore {
       );
     }
 
+    function isNotDeactivatedAdmin() {
+      return !exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', true) != false;
+    }
+
     function isSuperAdmin() {
-      return isSignedIn() && (
+      return isSignedIn() && isNotDeactivatedAdmin() && (
         hasSuperAdminClaim() ||
         isAdminEmail() ||
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'super_admin' &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', true) != false) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'super_admin')
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
       );
     }
 
     function isAdmin() {
-      return isSignedIn() && (
+      return isSignedIn() && isNotDeactivatedAdmin() && (
         hasAdminClaim() ||
         isAdminEmail() ||
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', true) != false) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'super_admin')
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
+      );
+    }
+
+    function hasAdminMenu(menuId) {
+      return isSignedIn() && isNotDeactivatedAdmin() && (
+        isSuperAdmin() || (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true &&
+          menuId in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('permissions', [])
+        )
       );
     }
 
@@ -93,6 +104,7 @@ service cloud.firestore {
         && (!('sellerWalletBalance' in data) || (data.sellerWalletBalance is number && data.sellerWalletBalance >= 0))
         && (!('sellerHeldBalance' in data) || (data.sellerHeldBalance is number && data.sellerHeldBalance >= 0))
         && (!('totalEarnings' in data) || (data.totalEarnings is number && data.totalEarnings >= 0))
+        && (!('lastCreditedSellerOrderId' in data) || isValidId(data.lastCreditedSellerOrderId))
         && (!('language' in data) || (data.language is string && data.language.size() <= 16))
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 12))
         && (!('country' in data) || (data.country is string && data.country.size() <= 12));
@@ -156,7 +168,8 @@ service cloud.firestore {
         && (!('specifications' in data) || (data.specifications is list && data.specifications.size() <= 30))
         && (!('deliveryEstimate' in data) || (data.deliveryEstimate is string && data.deliveryEstimate.size() <= 80))
         && (!('previousPrice' in data) || (data.previousPrice is number && data.previousPrice >= 0))
-        && (!('shippingFee' in data) || (data.shippingFee is number && data.shippingFee >= 0));
+        && (!('shippingFee' in data) || (data.shippingFee is number && data.shippingFee >= 0))
+        && (!('fulfillmentMode' in data) || data.fulfillmentMode in ['FBM', 'FBA']);
     }
 
     function isValidOrder(data) {
@@ -170,6 +183,7 @@ service cloud.firestore {
         && (!('country' in data) || (data.country is string && data.country.size() <= 60))
         && (!('easyReturn' in data) || data.easyReturn is bool)
         && (!('collectedByAdmin' in data) || data.collectedByAdmin is bool)
+        && (!('fulfillmentMode' in data) || data.fulfillmentMode in ['FBM', 'FBA'])
         && data.paymentMethod in ['cod', 'buyer_wallet', 'jazzcash', 'easypaisa', 'card', 'bank', 'raast', 'paypal', 'apple_pay', 'google_pay']
         && (!('paymentStatus' in data) || data.paymentStatus in ['payment_pending', 'payment_rejected', 'pending_verification', 'cod_pending', 'paid', 'failed', 'refunded'])
         && (!('paymentApprovedByAdmin' in data) || data.paymentApprovedByAdmin is bool)
@@ -180,6 +194,7 @@ service cloud.firestore {
         && data.orderStatus in ['pending', 'placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'refund_requested', 'refunded']
         && data.grandTotal is number && data.grandTotal >= 0
         && (!('buyerWalletRefunded' in data) || data.buyerWalletRefunded is bool)
+        && (!('confirmedSellerOrderId' in data) || isValidId(data.confirmedSellerOrderId))
         && (!('displayCurrency' in data) || (data.displayCurrency is string && data.displayCurrency.size() <= 12))
         && (!('displayAmount' in data) || (data.displayAmount is number && data.displayAmount >= 0))
         && (!('items' in data) || (data.items is list && data.items.size() <= 50));
@@ -196,11 +211,78 @@ service cloud.firestore {
         && data.commissionAmount is number && data.commissionAmount >= 0
         && data.sellerNetAmount is number && data.sellerNetAmount >= 0
         && (!('paymentMethod' in data) || data.paymentMethod in ['cod', 'buyer_wallet', 'jazzcash', 'easypaisa', 'card', 'bank', 'raast', 'paypal', 'apple_pay', 'google_pay'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['payment_pending', 'payment_rejected', 'pending_verification', 'cod_pending', 'paid', 'failed', 'refunded'])
         && (!('collectedByAdmin' in data) || data.collectedByAdmin is bool)
+        && (!('fulfillmentMode' in data) || data.fulfillmentMode in ['FBM', 'FBA'])
         && (!('sellerWalletCredited' in data) || data.sellerWalletCredited is bool)
+        && (!('sellerWalletCreditedAt' in data) || (data.sellerWalletCreditedAt is string && data.sellerWalletCreditedAt.size() <= 64))
         && data.fulfillmentStatus in ['pending', 'placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'return_requested', 'refunded']
         && (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 80))
         && (!('trackingNumber' in data) || (data.trackingNumber is string && data.trackingNumber.size() <= 80));
+    }
+
+    function isAtomicCodSellerEarningCredit(targetUserId) {
+      let soId = incoming().get('lastCreditedSellerOrderId', '');
+      let soPath = /databases/$(database)/documents/sellerOrders/$(soId);
+      let soBefore = get(soPath).data;
+      let soAfter = getAfter(soPath).data;
+      let oldBal = existing().get('sellerWalletBalance', 0);
+      let newBal = incoming().get('sellerWalletBalance', 0);
+      let netAmt = soBefore.get('sellerNetAmount', 0);
+      return isValidId(soId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sellerWalletBalance', 'lastCreditedSellerOrderId', 'updatedAt'])
+        && newBal is number
+        && netAmt is number
+        && netAmt > 0
+        && (newBal - oldBal) >= (netAmt - 0.01)
+        && (newBal - oldBal) <= (netAmt + 0.01)
+        && exists(soPath)
+        && soBefore.sellerOwnerId == targetUserId
+        && soBefore.get('paymentMethod', '') == 'cod'
+        && soBefore.get('sellerWalletCredited', false) == false
+        && soAfter.sellerWalletCredited == true
+        && soAfter.get('paymentStatus', '') == 'paid'
+        && existsAfter(/databases/$(database)/documents/wallet_transactions/$(('WTX-EARN-' + soId)))
+        && (
+          (request.auth.uid == soBefore.buyerId
+            && soBefore.fulfillmentStatus in ['shipped', 'out_for_delivery']
+            && soAfter.fulfillmentStatus == 'delivered')
+          || (request.auth.uid == soBefore.sellerOwnerId
+            && soBefore.fulfillmentStatus in ['shipped', 'out_for_delivery', 'delivered'])
+        );
+    }
+
+    function isAtomicCodEarningTx(txId) {
+      let soId = incoming().get('sellerOrderId', '');
+      let soPath = /databases/$(database)/documents/sellerOrders/$(soId);
+      let soBefore = get(soPath).data;
+      let soAfter = getAfter(soPath).data;
+      let netAmt = soBefore.get('sellerNetAmount', 0);
+      return isSignedIn()
+        && isValidId(soId)
+        && txId == ('WTX-EARN-' + soId)
+        && !exists(/databases/$(database)/documents/wallet_transactions/$(txId))
+        && incoming().type == 'seller_earning'
+        && incoming().walletType == 'seller'
+        && incoming().status == 'completed'
+        && incoming().userId == soBefore.sellerOwnerId
+        && incoming().amount is number
+        && incoming().amount > 0
+        && netAmt is number
+        && incoming().amount >= (netAmt - 0.01)
+        && incoming().amount <= (netAmt + 0.01)
+        && exists(soPath)
+        && soBefore.get('paymentMethod', '') == 'cod'
+        && soBefore.get('sellerWalletCredited', false) == false
+        && soAfter.sellerWalletCredited == true
+        && soAfter.get('paymentStatus', '') == 'paid'
+        && (
+          (request.auth.uid == soBefore.buyerId
+            && soBefore.fulfillmentStatus in ['shipped', 'out_for_delivery']
+            && soAfter.fulfillmentStatus == 'delivered')
+          || (request.auth.uid == soBefore.sellerOwnerId
+            && soBefore.fulfillmentStatus in ['shipped', 'out_for_delivery', 'delivered'])
+        );
     }
 
     function isValidReview(data) {
@@ -212,7 +294,9 @@ service cloud.firestore {
         && data.rating is number && data.rating >= 1 && data.rating <= 5
         && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 1000
         && (!('orderId' in data) || isValidId(data.orderId))
-        && (!('verifiedPurchase' in data) || data.verifiedPurchase is bool);
+        && (!('verifiedPurchase' in data) || data.verifiedPurchase is bool)
+        && (!('sellerReply' in data) || (data.sellerReply is string && data.sellerReply.size() <= 600))
+        && (!('sellerRepliedAt' in data) || (data.sellerRepliedAt is string && data.sellerRepliedAt.size() <= 64));
     }
 
     function isValidPayout(data) {
@@ -238,6 +322,8 @@ service cloud.firestore {
         && isValidId(data.id)
         && isValidId(data.orderId)
         && data.buyerId is string && data.buyerId.size() <= 128
+        && (!('sellerId' in data) || isValidId(data.sellerId))
+        && (!('sellerOwnerId' in data) || (data.sellerOwnerId is string && data.sellerOwnerId.size() <= 128))
         && data.type in ['return', 'refund', 'complaint']
         && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
         && data.status in ['open', 'investigating', 'resolved', 'rejected', 'escalated']
@@ -318,7 +404,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(userId) && isValidUser(incoming())
         && request.auth.uid == userId
         && incoming().uid == userId
-        && (incoming().role in ['buyer', 'pending_seller'] || isAdmin())
+        && (incoming().role in ['buyer', 'seller', 'pending_seller'] || isAdmin())
         && (!('isSeller' in incoming()) || incoming().isSeller == false || isAdmin())
         && (!('sellerStatus' in incoming()) || incoming().sellerStatus in ['none', 'pending'] || isAdmin())
         && (!('buyerWalletBalance' in incoming()) || incoming().buyerWalletBalance == 0 || isAdmin())
@@ -334,9 +420,10 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'city', 'address', 'postalCode', 'photoURL', 'language', 'currency', 'country', 'pendingSeller', 'updatedAt'])
             )
             || (
-              // Buyer can mark their own profile as pending_seller while submitting seller onboarding (never grants isSeller=true or approved)
-              existing().role in ['buyer', 'pending_seller']
-              && incoming().role == 'pending_seller'
+              // Seller or legacy buyer submitting seller onboarding keeps pending state only (never grants isSeller=true or approved)
+              existing().role in ['buyer', 'seller', 'pending_seller']
+              && incoming().role in ['seller', 'pending_seller']
+              && (incoming().role == existing().role || existing().role in ['buyer', 'pending_seller'])
               && incoming().get('isSeller', false) == false
               && incoming().get('sellerStatus', 'pending') == 'pending'
               && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'pendingSeller', 'isSeller', 'sellerStatus', 'updatedAt'])
@@ -373,6 +460,7 @@ service cloud.firestore {
             )
           )
         )
+        || isAtomicCodSellerEarningCredit(userId)
       );
       allow delete: if isAdmin() || (isSignedIn() && isValidId(userId) && request.auth.uid == userId);
 
@@ -507,6 +595,58 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
+    // Website Settings & Isolated Demo Collections
+    // -----------------------------------------------------------------------
+    match /settings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId)
+        && (!('demoMode' in incoming()) || incoming().demoMode is bool)
+        && (!('fbaEnabled' in incoming()) || incoming().fbaEnabled is bool)
+        && (!('demoCatalogSeeded' in incoming()) || incoming().demoCatalogSeeded is bool)
+        && (!('updatedBy' in incoming()) || (incoming().updatedBy is string && incoming().updatedBy.size() <= 180));
+      allow delete: if isSuperAdmin() && isValidId(docId);
+    }
+
+    match /demoSellers/{sellerId} {
+      allow get: if isValidId(sellerId);
+      allow list: if resource.data.status == 'approved' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming());
+      allow delete: if isAdmin() && isValidId(sellerId);
+    }
+
+    match /demoProducts/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.status == 'active' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(productId) && isValidProduct(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /demoReviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if resource.data.productId is string || isAdmin();
+      allow create, update: if isAdmin() && isValidId(reviewId) && isValidReview(incoming());
+      allow delete: if isAdmin() && isValidId(reviewId);
+    }
+
+    match /demoOrders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() || isSignedIn() || (resource != null && resource.data.get('isDemo', false) == true)
+      );
+      allow list: if isAdmin() || resource.data.get('isDemo', false) == true;
+      allow create, update: if isAdmin() && isValidId(orderId) && isValidOrder(incoming())
+        && incoming().get('isDemo', false) == true;
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    match /demoSellerOrders/{sellerOrderId} {
+      allow get: if isValidId(sellerOrderId) && (isAdmin() || isSignedIn());
+      allow list: if isAdmin() || resource.data.sellerId in ['demo-seller-karachi', 'demo-seller-lahore', 'demo-seller-islamabad'];
+      allow create, update: if isAdmin() && isValidId(sellerOrderId) && isValidSellerOrder(incoming());
+      allow delete: if isAdmin() && isValidId(sellerOrderId);
+    }
+
+    // -----------------------------------------------------------------------
     // Payment Settings (Public Gateway Info + Admin-Only Secret Keys)
     // -----------------------------------------------------------------------
     match /paymentSettings/{docId} {
@@ -527,9 +667,16 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /products/{productId} {
       allow get: if isValidId(productId) && (
-        resource == null || resource.data.status == 'active' || (isSignedIn() && resource.data.ownerId == request.auth.uid) || isAdmin()
+        resource == null ||
+        (resource.data.status == 'active' &&
+          resource.data.get('moderationStatus', 'approved') != 'rejected' &&
+          resource.data.get('moderationStatus', 'approved') != 'suspended') ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin()
       );
-      allow list: if resource.data.status == 'active'
+      allow list: if (resource.data.status == 'active' &&
+          resource.data.get('moderationStatus', 'approved') != 'rejected' &&
+          resource.data.get('moderationStatus', 'approved') != 'suspended')
         || (isSignedIn() && resource.data.ownerId == request.auth.uid)
         || isAdmin();
       allow create: if isSignedIn() && isValidId(productId) && isValidProduct(incoming()) && (
@@ -539,18 +686,27 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.get('ownerId', '') == request.auth.uid
           && (!('moderationStatus' in incoming()) || incoming().moderationStatus == 'pending')
           && incoming().get('isSponsored', false) == false
+          && (
+            incoming().get('fulfillmentMode', 'FBM') == 'FBM'
+            || get(/databases/$(database)/documents/settings/websiteSettings).data.get('fbaEnabled', false) == true
+          )
         )
       );
       allow update: if isSignedIn() && isValidId(productId) && isValidProduct(incoming()) && (
-        isAdmin() || (
+        hasAdminMenu('moderation') || hasAdminMenu('products') || isAdmin() || (
           existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().sellerId == existing().sellerId
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'sku', 'categoryId', 'categoryName', 'brand', 'sellerName', 'price', 'previousPrice',
             'stock', 'status', 'imageUrl', 'images', 'visualKey', 'description', 'specifications',
-            'variants', 'shippingFee', 'deliveryEstimate', 'isDeal', 'updatedAt'
+            'variants', 'shippingFee', 'deliveryEstimate', 'isDeal', 'fulfillmentMode', 'updatedAt'
           ])
+          && (
+            incoming().get('fulfillmentMode', 'FBM') == 'FBM'
+            || existing().get('fulfillmentMode', 'FBM') == 'FBA'
+            || get(/databases/$(database)/documents/settings/websiteSettings).data.get('fbaEnabled', false) == true
+          )
         )
       );
       allow delete: if isAdmin() || (isSignedIn() && isValidId(productId) && resource != null && existing().get('ownerId', '') == request.auth.uid);
@@ -561,19 +717,54 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
-        isAdmin() || resource == null || resource.data.get('buyerId', '') == request.auth.uid
+        hasAdminMenu('orders') || isAdmin() || resource == null || resource.data.get('buyerId', '') == request.auth.uid
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.buyerId == request.auth.uid);
+      allow list: if hasAdminMenu('orders') || isAdmin() || (isSignedIn() && resource.data.buyerId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming())
         && incoming().buyerId == request.auth.uid
-        && incoming().orderStatus == 'pending';
+        && incoming().orderStatus == 'pending'
+        && incoming().get('buyerWalletRefunded', false) == false
+        && incoming().get('stockRestored', false) == false
+        && (
+          (incoming().paymentMethod == 'buyer_wallet' && incoming().get('paymentStatus', 'paid') == 'paid')
+          || (
+            incoming().paymentMethod != 'buyer_wallet'
+            && incoming().get('paymentStatus', 'payment_pending') in ['cod_pending', 'payment_pending', 'pending_verification']
+            && incoming().get('paymentApprovedByAdmin', false) == false
+          )
+        );
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) && (
-        isAdmin() || (
+        hasAdminMenu('orders') || isAdmin() || (
           existing().buyerId == request.auth.uid
           && incoming().buyerId == existing().buyerId
           && incoming().grandTotal == existing().grandTotal
-          && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
-          && incoming().orderStatus in ['cancelled', 'refund_requested']
+          && incoming().get('buyerWalletRefunded', false) == existing().get('buyerWalletRefunded', false)
+          && (
+            (
+              incoming().get('paymentStatus', '') == existing().get('paymentStatus', '')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+              && incoming().orderStatus in ['cancelled', 'refund_requested']
+            )
+            || (
+              incoming().orderStatus == 'delivered'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'paymentStatus', 'confirmedSellerOrderId', 'updatedAt'])
+              && (
+                incoming().get('paymentStatus', '') == existing().get('paymentStatus', '')
+                || (existing().paymentMethod == 'cod' && incoming().get('paymentStatus', '') == 'paid')
+              )
+              && (
+                existing().orderStatus in ['shipped', 'out_for_delivery']
+                || (
+                  'confirmedSellerOrderId' in incoming()
+                  && isValidId(incoming().confirmedSellerOrderId)
+                  && get(/databases/$(database)/documents/sellerOrders/$(incoming().confirmedSellerOrderId)).data.orderId == orderId
+                  && get(/databases/$(database)/documents/sellerOrders/$(incoming().confirmedSellerOrderId)).data.buyerId == request.auth.uid
+                  && get(/databases/$(database)/documents/sellerOrders/$(incoming().confirmedSellerOrderId)).data.fulfillmentStatus in ['shipped', 'out_for_delivery']
+                  && getAfter(/databases/$(database)/documents/sellerOrders/$(incoming().confirmedSellerOrderId)).data.fulfillmentStatus == 'delivered'
+                )
+              )
+            )
+          )
         ) || (
           existing().buyerId == request.auth.uid
           && incoming().buyerId == existing().buyerId
@@ -586,7 +777,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['buyerName', 'buyerEmail', 'buyerPhone', 'shippingAddress', 'buyerDeleted', 'updatedAt'])
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     // -----------------------------------------------------------------------
@@ -594,25 +785,94 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /sellerOrders/{sellerOrderId} {
       allow get: if isSignedIn() && isValidId(sellerOrderId) && (
-        isAdmin() || resource == null || resource.data.get('buyerId', '') == request.auth.uid || resource.data.get('sellerOwnerId', '') == request.auth.uid
+        hasAdminMenu('orders') || isAdmin() || resource == null || resource.data.get('buyerId', '') == request.auth.uid || resource.data.get('sellerOwnerId', '') == request.auth.uid
       );
-      allow list: if isAdmin()
+      allow list: if hasAdminMenu('orders') || isAdmin()
         || (isSignedIn() && resource.data.buyerId == request.auth.uid)
         || (isSignedIn() && resource.data.sellerOwnerId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(sellerOrderId) && isValidSellerOrder(incoming())
         && incoming().buyerId == request.auth.uid
-        && incoming().fulfillmentStatus == 'pending';
+        && incoming().fulfillmentStatus == 'pending'
+        && incoming().get('sellerWalletCredited', false) == false;
       allow update: if isSignedIn() && isValidId(sellerOrderId) && isValidSellerOrder(incoming()) && (
-        isAdmin() || (
+        hasAdminMenu('orders') || isAdmin() || (
           existing().sellerOwnerId == request.auth.uid
           && incoming().sellerOwnerId == existing().sellerOwnerId
           && incoming().commissionAmount == existing().commissionAmount
           && incoming().sellerNetAmount == existing().sellerNetAmount
+          && incoming().get('sellerWalletCredited', false) == existing().get('sellerWalletCredited', false)
           && incoming().diff(existing()).affectedKeys().hasOnly(['fulfillmentStatus', 'courierName', 'trackingNumber', 'updatedAt'])
           && (
-            incoming().fulfillmentStatus == existing().fulfillmentStatus || (
-              !(existing().fulfillmentStatus in ['delivered', 'cancelled', 'return_requested', 'refunded'])
-              && incoming().fulfillmentStatus in ['confirmed', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled']
+            incoming().fulfillmentStatus == existing().fulfillmentStatus
+            || (
+              existing().fulfillmentStatus in ['pending', 'placed']
+              && incoming().fulfillmentStatus in ['confirmed', 'cancelled']
+            )
+            || (
+              existing().fulfillmentStatus == 'confirmed'
+              && incoming().fulfillmentStatus in ['packed', 'cancelled']
+            )
+            || (
+              existing().fulfillmentStatus == 'packed'
+              && incoming().fulfillmentStatus == 'cancelled'
+            )
+            || (
+              existing().fulfillmentStatus == 'packed'
+              && incoming().fulfillmentStatus == 'shipped'
+              && incoming().get('trackingNumber', '') is string
+              && incoming().get('trackingNumber', '').size() >= 3
+            )
+          )
+        ) || (
+          // Seller marking COD payment received after shipping/delivery (releases net earning once via WTX-EARN)
+          existing().sellerOwnerId == request.auth.uid
+          && incoming().sellerOwnerId == existing().sellerOwnerId
+          && incoming().buyerId == existing().buyerId
+          && incoming().commissionAmount == existing().commissionAmount
+          && incoming().sellerNetAmount == existing().sellerNetAmount
+          && incoming().fulfillmentStatus == existing().fulfillmentStatus
+          && existing().get('paymentMethod', '') == 'cod'
+          && (
+            existing().get('fulfillmentMode', 'FBM') != 'FBA'
+            || get(/databases/$(database)/documents/settings/websiteSettings).data.get('fbaEnabled', false) == false
+          )
+          && existing().fulfillmentStatus in ['shipped', 'out_for_delivery', 'delivered']
+          && incoming().get('paymentStatus', '') == 'paid'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'sellerWalletCredited', 'sellerWalletCreditedAt', 'updatedAt'])
+          && (
+            incoming().get('sellerWalletCredited', false) == existing().get('sellerWalletCredited', false)
+            || (
+              existing().get('sellerWalletCredited', false) == false
+              && incoming().get('sellerWalletCredited', false) == true
+              && existsAfter(/databases/$(database)/documents/wallet_transactions/$(('WTX-EARN-' + sellerOrderId)))
+            )
+          )
+        ) || (
+          existing().buyerId == request.auth.uid
+          && incoming().buyerId == existing().buyerId
+          && incoming().sellerOwnerId == existing().sellerOwnerId
+          && incoming().commissionAmount == existing().commissionAmount
+          && incoming().sellerNetAmount == existing().sellerNetAmount
+          && existing().fulfillmentStatus in ['shipped', 'out_for_delivery']
+          && incoming().fulfillmentStatus == 'delivered'
+          && (
+            (
+              existing().get('paymentMethod', '') != 'cod'
+              && incoming().get('sellerWalletCredited', false) == existing().get('sellerWalletCredited', false)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['fulfillmentStatus', 'updatedAt'])
+            )
+            || (
+              existing().get('paymentMethod', '') == 'cod'
+              && incoming().get('paymentStatus', '') == 'paid'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['fulfillmentStatus', 'paymentStatus', 'sellerWalletCredited', 'sellerWalletCreditedAt', 'updatedAt'])
+              && (
+                incoming().get('sellerWalletCredited', false) == existing().get('sellerWalletCredited', false)
+                || (
+                  existing().get('sellerWalletCredited', false) == false
+                  && incoming().get('sellerWalletCredited', false) == true
+                  && existsAfter(/databases/$(database)/documents/wallet_transactions/$(('WTX-EARN-' + sellerOrderId)))
+                )
+              )
             )
           )
         ) || (
@@ -633,7 +893,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['sellerName', 'updatedAt'])
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     // -----------------------------------------------------------------------
@@ -647,8 +907,17 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/orders/$(incoming().orderId))
           && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.get('buyerId', '') == request.auth.uid
         ));
-      allow update: if isAdmin();
-      allow delete: if isAdmin() || (isSignedIn() && isValidId(reviewId) && resource != null && existing().get('buyerId', '') == request.auth.uid);
+      allow update: if isSignedIn() && isValidId(reviewId) && isValidReview(incoming()) && (
+        hasAdminMenu('reviews') || isAdmin() || (
+          exists(/databases/$(database)/documents/products/$(existing().productId))
+          && get(/databases/$(database)/documents/products/$(existing().productId)).data.get('ownerId', '') == request.auth.uid
+          && incoming().buyerId == existing().buyerId
+          && incoming().rating == existing().rating
+          && incoming().comment == existing().comment
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sellerReply', 'sellerRepliedAt', 'updatedAt'])
+        )
+      );
+      allow delete: if hasAdminMenu('reviews') || isAdmin() || (isSignedIn() && isValidId(reviewId) && resource != null && existing().get('buyerId', '') == request.auth.uid);
     }
 
     // -----------------------------------------------------------------------
@@ -656,9 +925,9 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /payoutRequests/{payoutId} {
       allow get: if isSignedIn() && isValidId(payoutId) && (
-        isAdmin() || resource == null || resource.data.get('ownerId', '') == request.auth.uid
+        hasAdminMenu('commission-payout') || isAdmin() || resource == null || resource.data.get('ownerId', '') == request.auth.uid
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow list: if hasAdminMenu('commission-payout') || isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(payoutId) && isValidPayout(incoming())
         && incoming().ownerId == request.auth.uid
         && incoming().status == 'pending'
@@ -669,8 +938,8 @@ service cloud.firestore {
         && !('paidVia' in incoming())
         && !('adminNote' in incoming())
         && !('processedBy' in incoming());
-      allow update: if isAdmin();
-      allow delete: if isAdmin();
+      allow update: if hasAdminMenu('commission-payout') || isSuperAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     // -----------------------------------------------------------------------
@@ -678,14 +947,27 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /disputes/{disputeId} {
       allow get: if isSignedIn() && isValidId(disputeId) && (
-        isAdmin() || resource == null || resource.data.get('buyerId', '') == request.auth.uid
+        hasAdminMenu('returns') || hasAdminMenu('disputes') || isAdmin() ||
+        resource == null ||
+        resource.data.get('buyerId', '') == request.auth.uid ||
+        resource.data.get('sellerOwnerId', '') == request.auth.uid
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.buyerId == request.auth.uid);
+      allow list: if hasAdminMenu('returns') || hasAdminMenu('disputes') || isAdmin()
+        || (isSignedIn() && resource.data.buyerId == request.auth.uid)
+        || (isSignedIn() && resource.data.sellerOwnerId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(disputeId) && isValidDispute(incoming())
         && incoming().buyerId == request.auth.uid
         && incoming().status == 'open';
-      allow update: if isAdmin();
-      allow delete: if isAdmin();
+      allow update: if isSignedIn() && isValidId(disputeId) && isValidDispute(incoming()) && (
+        hasAdminMenu('returns') || hasAdminMenu('disputes') || isAdmin() || (
+          existing().get('sellerOwnerId', '') == request.auth.uid
+          && incoming().status == existing().status
+          && incoming().buyerId == existing().buyerId
+          && incoming().orderId == existing().orderId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sellerResponse', 'history', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin();
     }
 
     // -----------------------------------------------------------------------
@@ -804,9 +1086,9 @@ service cloud.firestore {
     // -----------------------------------------------------------------------
     match /wallet_topups/{topupId} {
       allow get: if isSignedIn() && isValidId(topupId) && (
-        isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
+        hasAdminMenu('payments') || isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(topupId)
         && incoming().userId == request.auth.uid
         && incoming().status == 'pending'
@@ -818,14 +1100,15 @@ service cloud.firestore {
         && incoming().screenshotUrl is string && incoming().screenshotUrl.size() > 0 && incoming().screenshotUrl.size() <= 450000
         && !('approvedBy' in incoming())
         && !('approvedAt' in incoming());
-      allow update, delete: if isSuperAdmin();
+      allow update: if hasAdminMenu('payments') || isSuperAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     match /wallet_withdrawals/{withdrawId} {
       allow get: if isSignedIn() && isValidId(withdrawId) && (
-        isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
+        hasAdminMenu('payments') || isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isSignedIn() && isValidId(withdrawId)
         && incoming().userId == request.auth.uid
         && incoming().status == 'pending'
@@ -838,25 +1121,26 @@ service cloud.firestore {
         && !('adminTid' in incoming())
         && !('approvedBy' in incoming())
         && !('approvedAt' in incoming());
-      allow update, delete: if isSuperAdmin();
+      allow update: if hasAdminMenu('payments') || isSuperAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     match /wallet_transactions/{txId} {
       allow get: if isSignedIn() && isValidId(txId) && (
-        isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
+        hasAdminMenu('payments') || isAdmin() || (resource != null && resource.data.userId == request.auth.uid)
       );
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isSuperAdmin() || (
+      allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if hasAdminMenu('payments') || isSuperAdmin() || (
         isSignedIn() && isValidId(txId)
         && incoming().userId == request.auth.uid
         && incoming().type == 'order_payment'
         && incoming().walletType == 'buyer'
         && incoming().amount is number && incoming().amount > 0
-      );
+      ) || isAtomicCodEarningTx(txId);
       allow update, delete: if isSuperAdmin();
     }
 
-    // Server-side idempotency locks (Firebase Admin SDK / Cloud Functions only)
+    // Server-side idempotency & duplicate TID locks (Firebase Admin SDK / Cloud Functions only)
     match /orderIdempotency/{lockId} {
       allow read, write: if false;
     }
@@ -864,6 +1148,33 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /payoutIdempotency/{lockId} {
+      allow read, write: if false;
+    }
+    match /walletTopupTxLocks/{txLockId} {
+      allow read, write: if false;
+    }
+
+    match /paymentTransactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (
+        hasAdminMenu('payments') || hasAdminMenu('orders') || isAdmin() || (resource != null && resource.data.buyerId == request.auth.uid)
+      );
+      allow list: if hasAdminMenu('payments') || hasAdminMenu('orders') || isAdmin()
+        || (isSignedIn() && resource.data.buyerId == request.auth.uid);
+      allow create: if hasAdminMenu('payments') || isSuperAdmin() || (
+        isSignedIn() && isValidId(txId)
+        && incoming().buyerId == request.auth.uid
+        && incoming().paymentMethod in ['cod', 'buyer_wallet', 'jazzcash', 'easypaisa', 'card', 'bank', 'raast', 'paypal', 'apple_pay', 'google_pay']
+        && incoming().amountPKR is number && incoming().amountPKR >= 0
+        && (
+          incoming().status in ['cod_pending', 'pending_verification', 'initiated'] ||
+          (incoming().paymentMethod == 'buyer_wallet' && incoming().status == 'paid')
+        )
+      );
+      allow update: if hasAdminMenu('payments') || hasAdminMenu('orders') || isSuperAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /paymentCallbackLocks/{lockId} {
       allow read, write: if false;
     }
 
@@ -907,7 +1218,14 @@ service cloud.firestore {
       allow list: if isAdmin()
         || (isSignedIn() && resource.data.audience == 'all')
         || (isSignedIn() && resource.data.recipientId == request.auth.uid);
-      allow create: if isAdmin();
+      allow create: if isAdmin() || (
+        isSignedIn()
+        && isValidId(notifId)
+        && incoming().get('audience', '') == 'admin'
+        && incoming().get('type', '') == 'seller_registration'
+        && incoming().get('recipientId', '') == request.auth.uid
+        && incoming().get('recipientEmail', '') == 'faiziabbas51214@gmail.com'
+      );
       allow update: if isAdmin() || (
         isSignedIn()
         && isValidId(notifId)

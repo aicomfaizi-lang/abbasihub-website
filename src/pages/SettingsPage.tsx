@@ -15,7 +15,6 @@ import {
   Languages,
   Loader2,
   MapPin,
-  MessageCircle,
   Moon,
   Settings as SettingsIcon,
   Shield,
@@ -27,8 +26,6 @@ import {
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { COUNTRIES, CURRENCY_LIST, LANGUAGES } from '../data/localization';
-import { buildWhatsAppOrderUrl } from '../data/catalog';
-import { WHATSAPP_ORDER_NUMBER } from '../lib/firebase';
 import { clearAllOfflineDownloads, estimateOfflineStorage } from '../lib/offlineDb';
 import { CountryCode, CurrencyCode, LanguageCode } from '../types/marketplace';
 
@@ -54,6 +51,8 @@ export const SettingsPage: React.FC = () => {
     notificationsEnabled,
     toggleNotifications,
     firebaseUser,
+    activeMode,
+    hasSellerRole,
     deleteMyAccount,
     refreshCatalog,
     navigate,
@@ -115,8 +114,8 @@ export const SettingsPage: React.FC = () => {
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => navigate('home')}
-            aria-label="Back to Home"
+            onClick={() => navigate(activeMode === 'seller' && hasSellerRole ? 'seller-dashboard' : 'home')}
+            aria-label={activeMode === 'seller' && hasSellerRole ? 'Back to Seller Dashboard' : 'Back to Home'}
             className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -354,15 +353,6 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <a
-              href={buildWhatsAppOrderUrl('Assalam-o-Alaikum ABBASIHUB Support! I need help.')}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              WhatsApp
-            </a>
             <button
               type="button"
               onClick={() => navigate('support')}
@@ -466,7 +456,7 @@ export const SettingsPage: React.FC = () => {
                 <div className="font-medium text-[#0B5ED7]">{t.tagline}</div>
                 <p>{config.footer.aboutText}</p>
                 <p className="text-slate-500">
-                  Support: {config.footer.whatsapp || WHATSAPP_ORDER_NUMBER} · {config.footer.email}
+                  Support: {config.footer.email}
                 </p>
               </div>
             </div>

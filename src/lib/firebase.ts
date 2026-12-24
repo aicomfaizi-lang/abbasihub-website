@@ -53,10 +53,7 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 
-export const ADMIN_EMAILS = [
-  'aicomfaizi@gmail.com',
-  'faiziabbas51214@gmail.com',
-] as const;
+export const ADMIN_EMAILS = ['faiziabbas51214@gmail.com'] as const;
 export const ADMIN_EMAIL = ADMIN_EMAILS[0];
 
 export function isSuperAdminEmail(email?: string | null): boolean {
@@ -64,9 +61,6 @@ export function isSuperAdminEmail(email?: string | null): boolean {
   const normalized = email.trim().toLowerCase();
   return ADMIN_EMAILS.some((admin) => admin.toLowerCase() === normalized);
 }
-
-export const WHATSAPP_ORDER_NUMBER = '03168703692';
-export const WHATSAPP_INTL_NUMBER = '923168703692';
 
 export enum OperationType {
   CREATE = 'create',
