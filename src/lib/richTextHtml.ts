@@ -76,7 +76,6 @@ const NAMED_COLORS = new Set([
   'darkblue',
   'darkgreen',
   'darkred',
-  'gold',
   'lightblue',
   'lightgray',
   'lightgrey',

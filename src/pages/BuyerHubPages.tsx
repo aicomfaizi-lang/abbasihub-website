@@ -18,7 +18,6 @@ import {
   BellOff,
   Check,
   ChevronRight,
-  Clock,
   CreditCard,
   GitCompareArrows,
   Headphones,
