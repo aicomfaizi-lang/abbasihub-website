@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Info, XCircle } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MarketplaceProvider, useMarketplace } from './context/MarketplaceContext';
@@ -11,53 +11,42 @@ import { QuickViewModal } from './components/QuickViewModal';
 import { OfflineDownloadModal, OfflineStatusBanner } from './components/OfflineCenter';
 import { HomePage } from './pages/HomePage';
 
-const CategoryPage = lazy(() =>
-  import('./pages/CategoryPage').then((m) => ({ default: m.CategoryPage })),
-);
-const ProductDetailPage = lazy(() =>
-  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage })),
-);
-const SellerStorefrontPage = lazy(() =>
-  import('./pages/SellerStorefrontPage').then((m) => ({ default: m.SellerStorefrontPage })),
-);
-const CartCheckoutPage = lazy(() =>
-  import('./pages/CartCheckoutPage').then((m) => ({ default: m.CartCheckoutPage })),
-);
-const SellerOnboardingPage = lazy(() =>
-  import('./pages/SellerOnboardingPage').then((m) => ({ default: m.SellerOnboardingPage })),
-);
-const SellerDashboardPage = lazy(() =>
-  import('./pages/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage })),
-);
-const AdminDashboardPage = lazy(() =>
-  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
-);
-const AccountPage = lazy(() =>
-  import('./pages/BuyerHubPages').then((m) => ({ default: m.AccountPage })),
-);
-const WishlistPage = lazy(() =>
-  import('./pages/BuyerHubPages').then((m) => ({ default: m.WishlistPage })),
-);
-const ComparePage = lazy(() =>
-  import('./pages/BuyerHubPages').then((m) => ({ default: m.ComparePage })),
-);
-const TrackOrderPage = lazy(() =>
-  import('./pages/BuyerHubPages').then((m) => ({ default: m.TrackOrderPage })),
-);
-const SupportPage = lazy(() =>
-  import('./pages/BuyerHubPages').then((m) => ({ default: m.SupportPage })),
-);
-const SettingsPage = lazy(() =>
-  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
-);
-const LoginPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.LoginPage })),
-);
-const SignUpPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.SignUpPage })),
-);
+const loadCategoryPage = () =>
+  import('./pages/CategoryPage').then((m) => ({ default: m.CategoryPage }));
+const loadProductDetailPage = () =>
+  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }));
+const loadSellerStorefrontPage = () =>
+  import('./pages/SellerStorefrontPage').then((m) => ({ default: m.SellerStorefrontPage }));
+const loadCartCheckoutPage = () =>
+  import('./pages/CartCheckoutPage').then((m) => ({ default: m.CartCheckoutPage }));
+const loadSellerOnboardingPage = () =>
+  import('./pages/SellerOnboardingPage').then((m) => ({ default: m.SellerOnboardingPage }));
+const loadSellerDashboardPage = () =>
+  import('./pages/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage }));
+const loadAdminDashboardPage = () =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }));
+const loadBuyerHubPages = () => import('./pages/BuyerHubPages');
+const loadSettingsPage = () =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }));
+const loadAuthPages = () => import('./pages/AuthPages');
+
+const CategoryPage = lazy(loadCategoryPage);
+const ProductDetailPage = lazy(loadProductDetailPage);
+const SellerStorefrontPage = lazy(loadSellerStorefrontPage);
+const CartCheckoutPage = lazy(loadCartCheckoutPage);
+const SellerOnboardingPage = lazy(loadSellerOnboardingPage);
+const SellerDashboardPage = lazy(loadSellerDashboardPage);
+const AdminDashboardPage = lazy(loadAdminDashboardPage);
+const AccountPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.AccountPage })));
+const WishlistPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.WishlistPage })));
+const ComparePage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.ComparePage })));
+const TrackOrderPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.TrackOrderPage })));
+const SupportPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.SupportPage })));
+const SettingsPage = lazy(loadSettingsPage);
+const LoginPage = lazy(() => loadAuthPages().then((m) => ({ default: m.LoginPage })));
+const SignUpPage = lazy(() => loadAuthPages().then((m) => ({ default: m.SignUpPage })));
 const ForgotPasswordPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.ForgotPasswordPage })),
+  loadAuthPages().then((m) => ({ default: m.ForgotPasswordPage })),
 );
 
 const RouteLoadingFallback: React.FC = () => (
@@ -68,10 +57,51 @@ const RouteLoadingFallback: React.FC = () => (
 );
 
 const MarketplaceShell: React.FC = () => {
-  const { view, toast, darkMode, firebaseUser, isAdmin, hasSellerRole, sellerStatus } = useMarketplace();
+  const { view, toast, darkMode, firebaseUser, isAdmin, hasSellerRole, sellerStatus, networkStatus } =
+    useMarketplace();
   const { config } = useSiteConfig();
   const [homeHeaderHeight, setHomeHeaderHeight] = useState<number>(148);
   const [simpleHeaderHeight, setSimpleHeaderHeight] = useState<number>(56);
+
+  // Quietly warm lazy route chunks while online so navigating works seamlessly offline.
+  useEffect(() => {
+    if (networkStatus === 'offline' || typeof window === 'undefined') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    const prefetchCoreRoutes = () => {
+      const loaders: Array<() => Promise<unknown>> = [
+        loadCategoryPage,
+        loadProductDetailPage,
+        loadSellerStorefrontPage,
+        loadCartCheckoutPage,
+        loadBuyerHubPages,
+        loadSettingsPage,
+        loadAuthPages,
+        loadSellerOnboardingPage,
+      ];
+      if (hasSellerRole) loaders.push(loadSellerDashboardPage);
+      if (isAdmin) loaders.push(loadAdminDashboardPage);
+
+      for (const load of loaders) {
+        void load().catch(() => {});
+      }
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetchCoreRoutes, { timeout: 3000 });
+      return () => {
+        win.cancelIdleCallback?.(id);
+      };
+    }
+
+    const timer = window.setTimeout(prefetchCoreRoutes, 1500);
+    return () => window.clearTimeout(timer);
+  }, [networkStatus, hasSellerRole, isAdmin]);
 
   const renderView = () => {
     switch (view) {

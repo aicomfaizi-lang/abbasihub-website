@@ -142,7 +142,28 @@ export const OnlineStatusDot: React.FC<{ className?: string }> = ({ className = 
   );
 };
 
-export const OfflineStatusBanner: React.FC = () => null;
+export const OfflineStatusBanner: React.FC = () => {
+  const { networkStatus, openOfflineCenter } = useMarketplace();
+  if (networkStatus !== 'offline') return null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-20 left-4 z-40 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900/95 text-white border border-slate-700/80 shadow-lg px-3 py-2 flex items-center gap-2.5 text-xs backdrop-blur-xs"
+    >
+      <CloudOff className="w-4 h-4 text-amber-400 shrink-0" />
+      <span className="font-medium truncate">Offline Mode — Cached interface active</span>
+      <button
+        type="button"
+        onClick={openOfflineCenter}
+        className="shrink-0 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+      >
+        Offline Center
+      </button>
+    </div>
+  );
+};
 
 export const OfflineDownloadModal: React.FC = () => {
   const {

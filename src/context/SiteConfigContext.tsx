@@ -416,20 +416,16 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         JSON.stringify(dynamicManifest),
       )}`;
     } else if (manifestLink) {
-      if (import.meta.env.PROD) {
-        if (
-          manifestLink.href.startsWith('blob:') ||
-          manifestLink.href.startsWith('data:')
-        ) {
-          manifestLink.href = '/manifest.webmanifest';
-        }
-      } else if (manifestLink.parentNode) {
-        manifestLink.parentNode.removeChild(manifestLink);
+      if (
+        manifestLink.href.startsWith('blob:') ||
+        manifestLink.href.startsWith('data:')
+      ) {
+        manifestLink.href = '/manifest.webmanifest';
       }
     }
 
     return () => {
-      if (createdManifestLink && manifestLink?.parentNode && !import.meta.env.PROD) {
+      if (createdManifestLink && manifestLink?.parentNode && !logoUrl) {
         manifestLink.parentNode.removeChild(manifestLink);
       }
     };

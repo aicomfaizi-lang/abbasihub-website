@@ -10,25 +10,7 @@ export default defineConfig(({command}) => {
     plugins: [
       react(),
       tailwindcss(),
-      {
-        name: 'stub-pwa-dev-sw-when-hmr-disabled',
-        enforce: 'pre',
-        apply: 'serve',
-        resolveId(id) {
-          if (id.includes('pwa-entry-point-loaded')) {
-            return '\0noop-pwa-dev-sw';
-          }
-          return undefined;
-        },
-        load(id) {
-          if (id === '\0noop-pwa-dev-sw') {
-            return 'export default function registerDevSW() {}';
-          }
-          return undefined;
-        },
-      },
       VitePWA({
-        disable: command === 'serve',
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
@@ -81,12 +63,45 @@ export default defineConfig(({command}) => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
+              urlPattern: ({url}) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
+            ...(command === 'serve'
+              ? [
+                  {
+                    urlPattern: ({url, request}: {url: URL; request: Request}) =>
+                      url.origin === self.location.origin &&
+                      !url.pathname.startsWith('/api/') &&
+                      !url.pathname.startsWith('/__') &&
+                      (request.destination === 'script' ||
+                        request.destination === 'style' ||
+                        request.destination === 'font' ||
+                        request.destination === 'worker' ||
+                        url.pathname.startsWith('/src/') ||
+                        url.pathname.startsWith('/@') ||
+                        url.pathname.startsWith('/node_modules/')),
+                    handler: 'NetworkFirst' as const,
+                    options: {
+                      cacheName: 'abbasihub-app-shell-dev-v1',
+                      networkTimeoutSeconds: 3,
+                      expiration: {
+                        maxEntries: 400,
+                        maxAgeSeconds: 60 * 60 * 24 * 7,
+                      },
+                      cacheableResponse: {
+                        statuses: [0, 200],
+                      },
+                    },
+                  },
+                ]
+              : []),
+            {
               urlPattern: ({request}) => request.destination === 'image',
               handler: 'CacheFirst',
               options: {
                 cacheName: 'abbasihub-images-v1',
                 expiration: {
-                  maxEntries: 150,
+                  maxEntries: 200,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
@@ -125,8 +140,9 @@ export default defineConfig(({command}) => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
+          navigateFallback: 'index.html',
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

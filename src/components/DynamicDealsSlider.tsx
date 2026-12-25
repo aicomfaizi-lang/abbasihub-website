@@ -54,7 +54,16 @@ export const DynamicDealsSlider: React.FC = () => {
     [flashStyle],
   );
 
-  const [dealsConfig, setDealsConfig] = useState<DealsSliderConfig | null>(null);
+  const DEALS_CACHE_KEY = 'abbasihub_deals_slider_cache_v1';
+  const [dealsConfig, setDealsConfig] = useState<DealsSliderConfig | null>(() => {
+    try {
+      const raw = localStorage.getItem(DEALS_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as DealsSliderConfig) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [activeIndex, setActiveIndex] = useState(0);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [isPaused, setIsPaused] = useState(false);
@@ -83,7 +92,13 @@ export const DynamicDealsSlider: React.FC = () => {
       doc(db, 'config', 'dealsSlider'),
       (snap) => {
         if (snap.exists()) {
-          setDealsConfig(sanitizeDealsSliderConfig(snap.data()));
+          const parsed = sanitizeDealsSliderConfig(snap.data());
+          setDealsConfig(parsed);
+          try {
+            localStorage.setItem(DEALS_CACHE_KEY, JSON.stringify(parsed));
+          } catch {
+            // ignore storage quota errors
+          }
         } else {
           setDealsConfig(null);
         }
@@ -223,12 +238,15 @@ export const DynamicDealsSlider: React.FC = () => {
               className="relative w-full shrink-0 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4"
               aria-hidden={!isCurrent}
             >
-              {deal.imageUrl && (
+              {deal.imageUrl && !failedImages[deal.imageUrl] ? (
                 <>
                   <img
                     src={deal.imageUrl}
                     alt={deal.title}
                     loading={idx === 0 ? 'eager' : 'lazy'}
+                    onError={() =>
+                      setFailedImages((prev) => ({ ...prev, [deal.imageUrl as string]: true }))
+                    }
                     className="absolute inset-0 w-full h-full object-cover opacity-100 pointer-events-none"
                   />
                   <div
@@ -237,8 +255,7 @@ export const DynamicDealsSlider: React.FC = () => {
                     style={{ background: flashOverlayBg }}
                   />
                 </>
-              )}
-              {!deal.imageUrl && (
+              ) : (
                 <div
                   aria-hidden="true"
                   className="absolute inset-0 pointer-events-none"

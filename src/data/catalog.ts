@@ -1,8 +1,9 @@
 import { Category, CurrencyCode, Product, SellerStore } from '../types/marketplace';
 import { CURRENCIES } from './localization';
 import { formatMoney } from '../lib/currency';
+import heroBannerAsset from '../assets/images/hero_abbasihub_banner_1797062571374.jpg';
 
-export const HERO_BANNER_IMAGE = '/src/assets/images/hero_abbasihub_banner_1797062571374.jpg';
+export const HERO_BANNER_IMAGE = heroBannerAsset;
 
 export const CURRENCY_RATES = CURRENCIES;
 

@@ -63,7 +63,16 @@ export const DynamicHeroSlider: React.FC = () => {
     [bannerSettings.hero],
   );
 
-  const [sliderConfig, setSliderConfig] = useState<HeroSliderConfig | null>(null);
+  const HERO_CACHE_KEY = 'abbasihub_hero_slider_cache_v1';
+  const [sliderConfig, setSliderConfig] = useState<HeroSliderConfig | null>(() => {
+    try {
+      const raw = localStorage.getItem(HERO_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as HeroSliderConfig) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [activeIndex, setActiveIndex] = useState(0);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [isPaused, setIsPaused] = useState(false);
@@ -107,6 +116,11 @@ export const DynamicHeroSlider: React.FC = () => {
           .then((hydrated) => {
             if (active && hydrationVersionRef.current === version) {
               setSliderConfig(hydrated);
+              try {
+                localStorage.setItem(HERO_CACHE_KEY, JSON.stringify(hydrated));
+              } catch {
+                // ignore storage quota errors for large base64 banners
+              }
             }
           })
           .catch(() => {
@@ -292,22 +306,28 @@ export const DynamicHeroSlider: React.FC = () => {
               aria-hidden={!isCurrent}
             >
               {/* Desktop image */}
-              <img
-                src={desktopSrc}
-                alt={slide.altText || slide.mainHeading || `ABBASIHUB banner ${idx + 1}`}
-                loading={idx <= 1 ? 'eager' : 'lazy'}
-                decoding={idx === 0 ? 'sync' : 'async'}
-                className={`absolute inset-0 w-full h-full object-cover ${
-                  hasTextOverlay ? 'object-right opacity-90 dark:opacity-55' : 'object-center opacity-100'
-                } ${slide.mobileImageUrl ? 'hidden sm:block' : 'block'}`}
-              />
+              {desktopSrc && !failedImages[desktopSrc] && (
+                <img
+                  src={desktopSrc}
+                  alt={slide.altText || slide.mainHeading || `ABBASIHUB banner ${idx + 1}`}
+                  loading={idx <= 1 ? 'eager' : 'lazy'}
+                  decoding={idx === 0 ? 'sync' : 'async'}
+                  onError={() => setFailedImages((prev) => ({ ...prev, [desktopSrc]: true }))}
+                  className={`absolute inset-0 w-full h-full object-cover ${
+                    hasTextOverlay ? 'object-right opacity-90 dark:opacity-55' : 'object-center opacity-100'
+                  } ${slide.mobileImageUrl && !failedImages[slide.mobileImageUrl] ? 'hidden sm:block' : 'block'}`}
+                />
+              )}
               {/* Mobile image (optional override) */}
-              {slide.mobileImageUrl && (
+              {slide.mobileImageUrl && !failedImages[slide.mobileImageUrl] && (
                 <img
                   src={slide.mobileImageUrl}
                   alt={slide.altText || slide.mainHeading || `ABBASIHUB banner ${idx + 1}`}
                   loading={idx <= 1 ? 'eager' : 'lazy'}
                   decoding={idx === 0 ? 'sync' : 'async'}
+                  onError={() =>
+                    setFailedImages((prev) => ({ ...prev, [slide.mobileImageUrl as string]: true }))
+                  }
                   className={`sm:hidden absolute inset-0 w-full h-full object-cover object-center ${
                     hasTextOverlay ? 'opacity-90 dark:opacity-55' : 'opacity-100'
                   }`}
