@@ -6,6 +6,7 @@ import { sanitizeDealsSliderConfig } from '../lib/externalImageUpload';
 import { buildBannerOverlayBackground } from '../lib/bannerSettings';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
+import { replaceBrandDisplayName } from '../lib/websiteBranding';
 import { DealBannerSlide, DealsSliderConfig } from '../types/marketplace';
 
 function formatCountdown(endIso: string, nowMs: number): string | null {
@@ -47,7 +48,7 @@ function openDealLink(
 
 export const DynamicDealsSlider: React.FC = () => {
   const { navigate, t } = useMarketplace();
-  const { config, bannerSettings } = useSiteConfig();
+  const { config, websiteName, bannerSettings } = useSiteConfig();
   const flashStyle = bannerSettings.flashDeal;
   const flashOverlayBg = useMemo(
     () => buildBannerOverlayBackground(flashStyle, 'to-bottom'),
@@ -133,7 +134,7 @@ export const DynamicDealsSlider: React.FC = () => {
         id: 'fallback-deal',
         imageUrl: config.offerBanner.backgroundImage || '',
         title: config.offerBanner.discount || t.dealsHeadline,
-        subtitle: config.offerBanner.title || t.dealsSubtitle,
+        subtitle: replaceBrandDisplayName(config.offerBanner.title || t.dealsSubtitle, websiteName),
         discountPercent: '',
         startDateTime: '',
         endDateTime: '',
@@ -144,7 +145,7 @@ export const DynamicDealsSlider: React.FC = () => {
         order: 0,
       },
     ];
-  }, [config.offerBanner, dealsConfig, nowMs, t.dealsHeadline, t.dealsSubtitle, t.shopDeals]);
+  }, [config.offerBanner, dealsConfig, nowMs, t.dealsHeadline, t.dealsSubtitle, t.shopDeals, websiteName]);
 
   const intervalMs = dealsConfig?.autoSlideIntervalMs || 5000;
   const speedMs = prefersReducedMotion ? 0 : dealsConfig?.transitionSpeedMs || 650;

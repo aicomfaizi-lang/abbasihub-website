@@ -6,7 +6,6 @@ import {
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
-  signOut,
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -19,7 +18,6 @@ import {
   Loader2,
   Lock,
   Mail,
-  Phone,
   ShieldCheck,
   ShoppingBag,
   Store,
@@ -29,11 +27,19 @@ import { auth, db, isSuperAdminEmail } from '../lib/firebase';
 import { notifyAdminNewSellerRequest } from '../lib/sellerNotifications';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { resolvePrimaryRole, saveActiveModePreference } from '../lib/roleRouting';
+import {
+  resolvePrimaryRole,
+  resolveSellerVisibility,
+  saveActiveModePreference,
+} from '../lib/roleRouting';
+import {
+  PK_PHONE_RE,
+  validateAccountOrCheckoutPhone,
+} from '../lib/phoneValidation';
+import { PhoneNumberInput } from '../components/PhoneNumberInput';
 import { UserProfile } from '../types/marketplace';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PK_PHONE_RE = /^03\d{2}-?\d{7}$/;
 
 const GoogleLogo: React.FC = () => (
   <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
@@ -190,7 +196,7 @@ const OptionalGoogleSection: React.FC<{
 };
 
 // ============================================================================
-// A) SIGN UP PAGE (/signup) — 1 Email = 1 Role Forever
+// A) SIGN UP PAGE (/signup) — One Account, Unified Buyer + Optional Seller Profile
 // ============================================================================
 export const SignUpPage: React.FC = () => {
   const {
@@ -200,6 +206,7 @@ export const SignUpPage: React.FC = () => {
     setAuthPortalRole,
     authErrorBanner,
     setAuthErrorBanner,
+    consumePostLoginRedirect,
   } = useMarketplace();
   const { config } = useSiteConfig();
 
@@ -229,7 +236,7 @@ export const SignUpPage: React.FC = () => {
 
     const cleanName = fullName.trim();
     const cleanEmail = email.trim().toLowerCase();
-    const cleanPhone = phone.trim().replace(/\s+/g, '');
+    const phoneCheck = validateAccountOrCheckoutPhone(phone, null, { required: false });
 
     if (cleanName.length < 2) {
       setError('Please enter your full name.');
@@ -239,8 +246,8 @@ export const SignUpPage: React.FC = () => {
       setError('Please enter a valid email address.');
       return;
     }
-    if (!PK_PHONE_RE.test(cleanPhone)) {
-      setError('Please enter a valid Pakistan phone number (03XX-XXXXXXX).');
+    if (phone.trim() && !phoneCheck.valid) {
+      setError(phoneCheck.error || 'Please enter a valid phone number.');
       return;
     }
     if (password.length < 6) {
@@ -267,9 +274,11 @@ export const SignUpPage: React.FC = () => {
         uid: user.uid,
         displayName: cleanName.slice(0, 120),
         email: cleanEmail,
-        phone: cleanPhone.slice(0, 32),
-        // Strict 1 Email = 1 Role Forever: single role ('buyer' or 'seller'), no roles array
-        role: selectedRole,
+        phone: phoneCheck.normalized.slice(0, 32),
+        // Unified One Account model: every user gets buyer access by default;
+        // Seller capability is unlocked only after Admin approves the seller application.
+        role: 'buyer',
+        roles: ['buyer'],
         isSeller: false,
         sellerStatus: 'none',
         pendingSeller: false,
@@ -288,11 +297,12 @@ export const SignUpPage: React.FC = () => {
           sellerEmail: cleanEmail,
           source: 'signup',
         });
-        showToast('Seller account created! Complete your store details for Admin approval.', 'success');
+        showToast('Account created! Complete your Seller application below.', 'success');
         navigate('seller-onboarding');
       } else {
+        const redirectTarget = consumePostLoginRedirect();
         showToast('Welcome to AbbasiHub!', 'success');
-        navigate('home');
+        navigate(redirectTarget === 'checkout' ? 'checkout' : 'home');
       }
     } catch (err) {
       setError(formatAuthError(err, 'signup'));
@@ -313,7 +323,7 @@ export const SignUpPage: React.FC = () => {
       }
       icon={selectedRole === 'seller' ? <Store className="w-6 h-6" /> : <ShoppingBag className="w-6 h-6" />}
     >
-      {/* Strict 1 Email = 1 Role Forever Selector */}
+      {/* Unified One Account Selector */}
       <div className="space-y-2">
         <div className="grid grid-cols-2 gap-2">
           <button
@@ -345,11 +355,11 @@ export const SignUpPage: React.FC = () => {
               <Store className={`w-4 h-4 ${selectedRole === 'seller' ? 'text-[#0B5ED7]' : 'text-slate-500'}`} />
               <span>Join as Seller</span>
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">Sell products &amp; Seller Wallet</p>
+            <p className="text-[11px] text-slate-500 mt-1">Add a store profile &amp; Seller Wallet</p>
           </button>
         </div>
         <p className="text-[11px] text-slate-500 text-center font-medium">
-          1 Email = 1 Account Role permanently. Use a separate email if you need the other role.
+          One ABBASIHUB Account: every account has Buyer access by default and can add a Seller profile.
         </p>
       </div>
 
@@ -376,7 +386,7 @@ export const SignUpPage: React.FC = () => {
               required
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder="e.g. Muhammad Ali"
+              placeholder="e.g. Alex Morgan / Ali Hassan"
               className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm text-slate-900 outline-none focus:border-[#0B5ED7] transition-colors"
             />
           </div>
@@ -401,24 +411,13 @@ export const SignUpPage: React.FC = () => {
           </div>
         </div>
 
-        <div>
-          <label htmlFor="signup-phone" className="block text-xs font-semibold text-slate-700 mb-1">
-            Phone Number (Pakistan Format) *
-          </label>
-          <div className="relative">
-            <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="signup-phone"
-              type="tel"
-              required
-              dir="ltr"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="03XX-XXXXXXX"
-              className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm text-slate-900 outline-none focus:border-[#0B5ED7] transition-colors"
-            />
-          </div>
-        </div>
+        <PhoneNumberInput
+          id="signup-phone"
+          label="Phone Number (Optional)"
+          value={phone}
+          onChange={setPhone}
+          required={false}
+        />
 
         <div>
           <label htmlFor="signup-password" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -540,6 +539,7 @@ export const LoginPage: React.FC = () => {
     setAuthPortalRole,
     authErrorBanner,
     setAuthErrorBanner,
+    consumePostLoginRedirect,
   } = useMarketplace();
   const { config } = useSiteConfig();
 
@@ -627,6 +627,14 @@ export const LoginPage: React.FC = () => {
         prof = uSnap.data() as UserProfile;
       }
 
+      const sellerVis = resolveSellerVisibility({
+        isSeller: prof?.isSeller,
+        sellerStatus: prof?.sellerStatus,
+        pendingSeller: prof?.pendingSeller,
+        profileRole: prof?.role || null,
+        profileRoles: prof?.roles || null,
+      });
+      const isApprovedSeller = sellerVis.isSellerApproved;
       const resolvedPrimary = resolvePrimaryRole({
         hasSuperAdminClaim,
         hasAdminClaim,
@@ -639,42 +647,35 @@ export const LoginPage: React.FC = () => {
         pendingSeller: prof?.pendingSeller,
       });
 
-      // Protect Seller Login from buyer-only accounts, while allowing Seller accounts to also sign in to Buyer Mode without creating separate accounts
-      if (resolvedPrimary !== 'super_admin') {
-        if (portal === 'seller' && resolvedPrimary === 'buyer') {
-          await signOut(auth);
-          const msg =
-            'This email is registered as a Buyer. Login as Buyer and use Become a Seller, or sign up with a Seller account.';
-          setError(msg);
-          showToast(msg, 'error');
-          return;
-        }
-      }
-
-      const isApprovedSeller =
-        prof?.isSeller === true && prof?.sellerStatus === 'approved';
-      const hasSubmittedStore =
-        isApprovedSeller ||
-        prof?.sellerStatus === 'pending' ||
-        prof?.pendingSeller === true;
-
-      showToast('Login Successful!', 'success');
+      const pendingRedirect = consumePostLoginRedirect();
       if (resolvedPrimary === 'super_admin') {
+        showToast('Login Successful!', 'success');
         navigate('admin-dashboard');
       } else if (portal === 'buyer') {
         saveActiveModePreference('buyer', user.uid);
-        navigate('home');
-      } else if (resolvedPrimary === 'seller') {
+        showToast('Login Successful!', 'success');
+        navigate(pendingRedirect === 'checkout' ? 'checkout' : 'home');
+      } else if (portal === 'seller') {
         if (isApprovedSeller) {
           saveActiveModePreference('seller', user.uid);
+          showToast('Welcome back to Seller Center!', 'success');
           navigate('seller-dashboard');
         } else {
+          // Existing buyer signing into Seller Portal proceeds seamlessly to Seller application/status without error or logout
           saveActiveModePreference('buyer', user.uid);
-          navigate(hasSubmittedStore ? 'seller-onboarding' : 'seller-onboarding');
+          if (sellerVis.sellerStatus === 'pending') {
+            showToast('Your seller application is pending Admin approval.', 'info');
+          } else if (sellerVis.sellerStatus === 'rejected') {
+            showToast('Your previous seller application was rejected. Review feedback or re-apply.', 'info');
+          } else {
+            showToast('Signed in! Complete your Seller application below.', 'success');
+          }
+          navigate('seller-onboarding');
         }
       } else {
         saveActiveModePreference('buyer', user.uid);
-        navigate('home');
+        showToast('Login Successful!', 'success');
+        navigate(pendingRedirect === 'checkout' ? 'checkout' : 'home');
       }
     } catch (err) {
       setError(formatAuthError(err, 'login'));

@@ -19,6 +19,7 @@ import {
   Heart,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MapPin,
   Pencil,
   Plus,
@@ -61,12 +62,32 @@ import {
   getBuyerWalletBalance,
 } from '../lib/walletBalances';
 import {
+  formatPhoneForDisplay,
+  shouldConfirmPhoneOverwrite,
+  toInternationalPhone,
+  validateAccountOrCheckoutPhone,
+} from '../lib/phoneValidation';
+import {
   callRequestWalletTopUp,
   generateIdempotencyKey,
   USE_CLOUD_FUNCTIONS,
 } from '../lib/secureBackend';
 import { ManualPaymentAccountBox } from './ManualPaymentAccountBox';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
+import { PhoneNumberInput } from './PhoneNumberInput';
 import { ProductVisual } from './VisualAssets';
+import {
+  PAYMENT_LOCKED_TOAST,
+  isPaymentMethodLocked,
+} from '../lib/paymentMethodRegistry';
+import { InternationalLocationFields } from './InternationalLocationFields';
+import {
+  findCountryDataExact,
+  formatLocationLine,
+  getCountryAddressPlaceholder,
+  getCountryPostalPlaceholder,
+} from '../data/worldLocations';
+import { COUNTRIES } from '../data/localization';
 
 export const AccountModeSwitcher: React.FC<{ active: 'wallet' | 'seller' }> = () => {
   return null;
@@ -80,7 +101,7 @@ type UnifiedHistoryFilter = 'all' | 'topup' | 'order_payment' | 'refund';
 interface UnifiedHistoryItem {
   key: string;
   walletType?: 'buyer' | 'seller';
-  type: 'topup' | 'withdraw' | 'order_payment' | 'refund' | 'cashback' | 'seller_earning' | 'seller_payout';
+  type: 'topup' | 'withdraw' | 'order_payment' | 'refund' | 'cashback' | 'seller_earning' | 'seller_payout' | 'seller_reversal';
   title: string;
   method: string;
   amount: number;
@@ -88,6 +109,12 @@ interface UnifiedHistoryItem {
   status: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed';
   tid?: string;
   adminTid?: string;
+  orderId?: string;
+  relatedId?: string;
+  previousBalance?: number;
+  newBalance?: number;
+  remarks?: string;
+  note?: string;
   screenshotUrl?: string;
   createdAt: string;
 }
@@ -107,6 +134,8 @@ export const BuyerWalletHeroAndLedger: React.FC<{
     convertFromPKR,
     convertToPKR,
     paymentConfig,
+    paymentMethodLocks,
+    paymentMethodLogos,
     showToast,
     ap,
   } = useMarketplace();
@@ -131,20 +160,24 @@ export const BuyerWalletHeroAndLedger: React.FC<{
   const [topUpMethod, setTopUpMethod] = useState<ManualPaymentMethodId | ''>('');
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpTid, setTopUpTid] = useState('');
+  const [topUpRemarks, setTopUpRemarks] = useState('');
   const [topUpScreenshot, setTopUpScreenshot] = useState('');
   const [uploadingShot, setUploadingShot] = useState(false);
   const [submittingTopUp, setSubmittingTopUp] = useState(false);
 
-  // Keep selected method in sync with live Admin Payment Settings
+  // Keep selected method in sync with live Admin Payment Settings & Lock states
   useEffect(() => {
-    if (configuredMethods.length === 0) {
+    const unlocked = configuredMethods.filter(
+      (m) => !isPaymentMethodLocked(m.id, paymentMethodLocks),
+    );
+    if (unlocked.length === 0) {
       setTopUpMethod('');
       return;
     }
-    if (!topUpMethod || !configuredMethods.some((m) => m.id === topUpMethod)) {
-      setTopUpMethod(configuredMethods[0].id);
+    if (!topUpMethod || !unlocked.some((m) => m.id === topUpMethod)) {
+      setTopUpMethod(unlocked[0].id);
     }
-  }, [configuredMethods, topUpMethod]);
+  }, [configuredMethods, paymentMethodLocks, topUpMethod]);
 
   // Real-time listeners for user Buyer Wallet balance + topups + transactions
   useEffect(() => {
@@ -253,6 +286,9 @@ export const BuyerWalletHeroAndLedger: React.FC<{
         positive: true,
         status: r.status,
         tid: r.tid,
+        remarks: r.remarks,
+        note: r.adminNote,
+        relatedId: r.id,
         screenshotUrl: r.screenshotUrl,
         createdAt: r.createdAt || '',
       });
@@ -264,6 +300,7 @@ export const BuyerWalletHeroAndLedger: React.FC<{
         tx.walletType === 'seller' ||
         tx.type === 'seller_earning' ||
         tx.type === 'seller_payout' ||
+        tx.type === 'seller_reversal' ||
         tx.type === 'withdraw'
       ) {
         continue;
@@ -284,6 +321,12 @@ export const BuyerWalletHeroAndLedger: React.FC<{
         status: tx.status,
         tid: tx.tid,
         adminTid: tx.adminTid,
+        orderId: tx.orderId,
+        relatedId: tx.relatedId,
+        previousBalance: tx.previousBalance,
+        newBalance: tx.newBalance,
+        remarks: tx.remarks,
+        note: tx.note,
         createdAt: tx.createdAt || '',
       });
     }
@@ -403,6 +446,10 @@ export const BuyerWalletHeroAndLedger: React.FC<{
   const handleTopUpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !selectedTopUpAccount) return;
+    if (isPaymentMethodLocked(selectedTopUpAccount.id, paymentMethodLocks)) {
+      showToast(PAYMENT_LOCKED_TOAST, 'info');
+      return;
+    }
 
     if (!depositValidation || !depositValidation.valid) {
       showToast(
@@ -421,6 +468,18 @@ export const BuyerWalletHeroAndLedger: React.FC<{
       return;
     }
 
+    const cleanRemarks = cleanPlainString(topUpRemarks).slice(0, 400);
+    const dupLocal = topups.find(
+      (r) =>
+        r.status !== 'rejected' &&
+        r.method === selectedTopUpAccount.id &&
+        String(r.tid || '').trim().toUpperCase() === cleanTid.toUpperCase(),
+    );
+    if (dupLocal) {
+      showToast('This Transaction ID (TID) has already been submitted for your wallet.', 'error');
+      return;
+    }
+
     setSubmittingTopUp(true);
     try {
       const enteredDisplay = Number(topUpAmount);
@@ -431,6 +490,7 @@ export const BuyerWalletHeroAndLedger: React.FC<{
           tid: cleanTid,
           referenceId: cleanTid,
           screenshotUrl: topUpScreenshot,
+          ...(cleanRemarks ? { remarks: cleanRemarks } : {}),
           ...(currency !== 'PKR' && Number.isFinite(enteredDisplay) && enteredDisplay > 0
             ? { displayCurrency: currency, displayAmount: Number(enteredDisplay.toFixed(currencyDecimals)) }
             : {}),
@@ -451,6 +511,7 @@ export const BuyerWalletHeroAndLedger: React.FC<{
           method: selectedTopUpAccount.id,
           tid: cleanTid,
           screenshotUrl: topUpScreenshot,
+          ...(cleanRemarks ? { remarks: cleanRemarks } : {}),
           status: 'pending',
           createdAt: now,
         };
@@ -460,6 +521,7 @@ export const BuyerWalletHeroAndLedger: React.FC<{
       setTopUpOpen(false);
       setTopUpAmount('');
       setTopUpTid('');
+      setTopUpRemarks('');
       setTopUpScreenshot('');
       showToast(ap.msgDepositRequestSent, 'success');
     } catch (err) {
@@ -659,6 +721,11 @@ export const BuyerWalletHeroAndLedger: React.FC<{
                       <span className="font-semibold text-slate-600">{localizeMethodLabel(item.method.toLowerCase())}</span>
                       <span>{item.createdAt ? new Date(item.createdAt).toLocaleString() : '—'}</span>
                       {item.tid && <span className="font-mono" dir="ltr">TID: {item.tid}</span>}
+                      {(item.orderId || item.relatedId) && (
+                        <span className="font-mono text-slate-600" dir="ltr">
+                          Ref: {item.orderId || item.relatedId}
+                        </span>
+                      )}
                       {item.adminTid && (
                         <span className="font-mono text-emerald-700 font-semibold" dir="ltr">
                           Admin TID: {item.adminTid}
@@ -679,6 +746,18 @@ export const BuyerWalletHeroAndLedger: React.FC<{
                         </button>
                       )}
                     </div>
+                    {(item.remarks || item.note) && (
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {item.remarks && <span>Note: {item.remarks}</span>}
+                        {item.remarks && item.note && <span> · </span>}
+                        {item.note && <span className="text-slate-600 font-medium">Admin: {item.note}</span>}
+                      </div>
+                    )}
+                    {typeof item.previousBalance === 'number' && typeof item.newBalance === 'number' && (
+                      <div className="text-[10px] text-slate-400 font-mono mt-0.5 tabular-nums" dir="ltr">
+                        Balance: {formatCurrency(item.previousBalance)} → {formatCurrency(item.newBalance)}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -737,20 +816,43 @@ export const BuyerWalletHeroAndLedger: React.FC<{
                     {ap.step1SelectMethod}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {configuredMethods.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setTopUpMethod(m.id)}
-                        className={`h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                          topUpMethod === m.id
-                            ? 'bg-blue-50 text-[#0B5ED7] border-[#0B5ED7]'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        {localizeMethodLabel(m.id)}
-                      </button>
-                    ))}
+                    {configuredMethods.map((m) => {
+                      const locked = isPaymentMethodLocked(m.id, paymentMethodLocks);
+                      const selected = !locked && topUpMethod === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            if (locked) {
+                              showToast(PAYMENT_LOCKED_TOAST, 'info');
+                              return;
+                            }
+                            setTopUpMethod(m.id);
+                          }}
+                          className={`h-11 px-2.5 rounded-xl text-xs font-bold border transition-colors inline-flex items-center justify-center gap-2 cursor-pointer ${
+                            locked
+                              ? 'bg-slate-100 text-slate-500 border-slate-200 opacity-75'
+                              : selected
+                                ? 'bg-blue-50 text-[#0B5ED7] border-[#0B5ED7]'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <PaymentMethodLogo
+                            method={m.id}
+                            customLogos={paymentMethodLogos}
+                            locked={locked}
+                            size="sm"
+                          />
+                          <span className="truncate">{localizeMethodLabel(m.id)}</span>
+                          {locked && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-bold uppercase shrink-0">
+                              <Lock className="w-2.5 h-2.5" /> Soon
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                   <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
                     {ap.cardComingSoonLabel}: <strong>{ap.cardComingSoonValue}</strong>
@@ -907,6 +1009,20 @@ export const BuyerWalletHeroAndLedger: React.FC<{
                       />
                     )}
                   </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Remarks (Optional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={400}
+                      value={topUpRemarks}
+                      onChange={(e) => setTopUpRemarks(e.target.value)}
+                      placeholder="Sender name or any payment note for verification..."
+                      className="w-full p-2.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
+                    />
+                  </div>
                 </div>
               </>
             )}
@@ -975,7 +1091,9 @@ export const BuyerWalletHeroAndLedger: React.FC<{
 export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => void }> = ({
   onCountChange,
 }) => {
-  const { firebaseUser, userProfile, showToast } = useMarketplace();
+  const { firebaseUser, userProfile, country: activeSiteCountry, showToast } = useMarketplace();
+  const defaultCountryName =
+    COUNTRIES.find((c) => c.code === activeSiteCountry)?.name || 'United States';
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -983,8 +1101,9 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [addressLine, setAddressLine] = useState('');
+  const [province, setProvince] = useState('');
   const [city, setCity] = useState('');
-  const [country, setCountry] = useState('Pakistan');
+  const [country, setCountry] = useState(defaultCountryName);
   const [postalCode, setPostalCode] = useState('');
   const [isDefault, setIsDefault] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1016,10 +1135,13 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
     setEditingId(null);
     setLabel('Home');
     setFullName(userProfile?.displayName || firebaseUser?.displayName || '');
-    setPhone(userProfile?.phone || '');
+    setPhone(toInternationalPhone(userProfile?.phone) || '');
     setAddressLine(userProfile?.address || '');
+    setProvince(userProfile?.province || '');
     setCity(userProfile?.city || '');
-    setCountry('Pakistan');
+    setCountry(
+      findCountryDataExact(userProfile?.country || '')?.name || defaultCountryName,
+    );
     setPostalCode(userProfile?.postalCode || '');
     setIsDefault(addresses.length === 0);
     setFormOpen(true);
@@ -1029,10 +1151,11 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
     setEditingId(addr.id);
     setLabel(addr.label || 'Home');
     setFullName(addr.fullName || '');
-    setPhone(addr.phone || '');
+    setPhone(toInternationalPhone(addr.phone) || '');
     setAddressLine(addr.addressLine || '');
+    setProvince(addr.province || '');
     setCity(addr.city || '');
-    setCountry(addr.country || 'Pakistan');
+    setCountry(addr.country || defaultCountryName);
     setPostalCode(addr.postalCode || '');
     setIsDefault(Boolean(addr.isDefault));
     setFormOpen(true);
@@ -1045,6 +1168,11 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
       showToast('Please fill all required address fields.', 'error');
       return;
     }
+    const addrPhoneCheck = validateAccountOrCheckoutPhone(phone, country, { required: true });
+    if (!addrPhoneCheck.valid) {
+      showToast(addrPhoneCheck.error || 'Please enter a valid phone number.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const id = editingId || `ADDR-${Date.now()}`;
@@ -1054,10 +1182,11 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
         userId: firebaseUser.uid,
         label: cleanPlainString(label || 'Home').slice(0, 40),
         fullName: cleanPlainString(fullName).slice(0, 120),
-        phone: cleanPlainString(phone).slice(0, 32),
+        phone: addrPhoneCheck.normalized.slice(0, 32),
         addressLine: cleanPlainString(addressLine).slice(0, 300),
         city: cleanPlainString(city).slice(0, 80),
-        country: cleanPlainString(country || 'Pakistan').slice(0, 60),
+        ...(province.trim() ? { province: cleanPlainString(province).slice(0, 80) } : {}),
+        country: cleanPlainString(country || defaultCountryName).slice(0, 60),
         postalCode: cleanPlainString(postalCode).slice(0, 20),
         isDefault,
         updatedAt: now,
@@ -1102,7 +1231,8 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
           phone: a.phone,
           addressLine: a.addressLine,
           city: a.city,
-          country: a.country || 'Pakistan',
+          ...(a.province ? { province: a.province } : {}),
+          country: a.country || defaultCountryName,
           postalCode: a.postalCode || '',
           isDefault: a.id === target.id,
           updatedAt: now,
@@ -1181,24 +1311,36 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Phone Number *</label>
-              <input
-                required
-                maxLength={32}
+              <PhoneNumberInput
+                id="addr-phone"
+                label="Phone Number *"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="03XX-XXXXXXX"
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm"
+                onChange={setPhone}
+                required
+                compact
               />
             </div>
+            <InternationalLocationFields
+              compact
+              required
+              idPrefix="addr"
+              country={country}
+              province={province}
+              city={city}
+              onChange={(next) => {
+                setCountry(next.country);
+                setProvince(next.province);
+                setCity(next.city);
+              }}
+            />
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">City *</label>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Postal / ZIP Code</label>
               <input
-                required
-                maxLength={80}
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                placeholder="Islamabad / Lahore / Karachi"
+                maxLength={20}
+                dir="ltr"
+                value={postalCode}
+                onChange={(e) => setPostalCode(e.target.value)}
+                placeholder={getCountryPostalPlaceholder(country)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm"
               />
             </div>
@@ -1209,26 +1351,7 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
                 maxLength={300}
                 value={addressLine}
                 onChange={(e) => setAddressLine(e.target.value)}
-                placeholder="House / Flat, Street, Sector / Area"
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Country</label>
-              <input
-                maxLength={60}
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Postal Code</label>
-              <input
-                maxLength={20}
-                value={postalCode}
-                onChange={(e) => setPostalCode(e.target.value)}
-                placeholder="e.g., 44000"
+                placeholder={getCountryAddressPlaceholder(country)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm"
               />
             </div>
@@ -1306,11 +1429,15 @@ export const BuyerAddressesSection: React.FC<{ onCountChange?: (n: number) => vo
                 </div>
               </div>
               <div className="text-sm font-bold text-slate-900">{addr.fullName}</div>
-              <div className="text-xs text-slate-600">{addr.phone}</div>
+              <div className="text-xs text-slate-600" dir="ltr">{formatPhoneForDisplay(addr.phone)}</div>
               <div className="text-xs text-slate-600 leading-relaxed">
-                {addr.addressLine}, {addr.city}
-                {addr.postalCode ? ` ${addr.postalCode}` : ''}
-                {addr.country ? `, ${addr.country}` : ''}
+                {formatLocationLine({
+                  address: addr.addressLine,
+                  city: addr.city,
+                  province: addr.province,
+                  postalCode: addr.postalCode,
+                  country: addr.country,
+                })}
               </div>
               {!addr.isDefault && (
                 <button
@@ -1432,24 +1559,41 @@ export const BuyerWishlistSection: React.FC = () => {
 // Buyer Profile Settings Section (Name, Phone, Email read-only, City, Address, Photo)
 // =========================================================================
 export const BuyerProfileSettingsSection: React.FC = () => {
-  const { firebaseUser, userProfile, updateUserProfile, showToast } = useMarketplace();
+  const { firebaseUser, userProfile, country: activeSiteCountry, updateUserProfile, showToast } = useMarketplace();
+  const defaultCountryName =
+    COUNTRIES.find((c) => c.code === activeSiteCountry)?.name || 'United States';
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
+  const [countryName, setCountryName] = useState(defaultCountryName);
+  const [province, setProvince] = useState('');
   const [city, setCity] = useState('');
   const [address, setAddress] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [photoURL, setPhotoURL] = useState('');
+  const [confirmPhoneChange, setConfirmPhoneChange] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setDisplayName(userProfile?.displayName || firebaseUser?.displayName || '');
-    setPhone(userProfile?.phone || '');
+    setPhone(toInternationalPhone(userProfile?.phone) || '');
+    setConfirmPhoneChange(false);
+    const matchedCountry = findCountryDataExact(userProfile?.country || '');
+    setCountryName(matchedCountry?.name || userProfile?.country || defaultCountryName);
+    let cachedProv = '';
+    if (firebaseUser) {
+      try {
+        cachedProv = localStorage.getItem(`abbasihub_profile_province_${firebaseUser.uid}`) || '';
+      } catch {
+        cachedProv = '';
+      }
+    }
+    setProvince(userProfile?.province || cachedProv || '');
     setCity(userProfile?.city || '');
     setAddress(userProfile?.address || '');
     setPostalCode(userProfile?.postalCode || '');
     setPhotoURL(userProfile?.photoURL || firebaseUser?.photoURL || '');
-  }, [firebaseUser, userProfile]);
+  }, [defaultCountryName, firebaseUser, userProfile]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1473,18 +1617,43 @@ export const BuyerProfileSettingsSection: React.FC = () => {
       showToast('Display name is required.', 'error');
       return;
     }
+    const trimmedPhone = phone.trim();
+    const matchedCountryCode = findCountryDataExact(countryName)?.code || countryName;
+    if (trimmedPhone) {
+      const check = validateAccountOrCheckoutPhone(trimmedPhone, matchedCountryCode, { required: false });
+      if (!check.valid) {
+        showToast(check.error || 'Please enter a valid phone number.', 'error');
+        return;
+      }
+      if (shouldConfirmPhoneOverwrite(userProfile?.phone, check.normalized) && !confirmPhoneChange) {
+        showToast('Please confirm updating your existing saved phone number.', 'error');
+        return;
+      }
+    } else if (userProfile?.phone && !confirmPhoneChange) {
+      showToast('Please confirm removing your existing saved phone number.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       await updateUserProfile({
         displayName,
-        phone,
+        phone: trimmedPhone ? toInternationalPhone(trimmedPhone) : '',
+        confirmPhoneChange,
         city,
+        province,
         address,
         postalCode,
+        ...(matchedCountryCode && COUNTRIES.some((c) => c.code === matchedCountryCode)
+          ? { country: matchedCountryCode as typeof activeSiteCountry }
+          : {}),
         photoURL,
       });
-    } catch {
-      showToast('Could not save profile changes. Please try again.', 'error');
+      setConfirmPhoneChange(false);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not save profile changes. Please try again.',
+        'error',
+      );
     } finally {
       setSaving(false);
     }
@@ -1558,14 +1727,29 @@ export const BuyerProfileSettingsSection: React.FC = () => {
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number</label>
-          <input
-            maxLength={32}
+          <PhoneNumberInput
+            id="profile-phone"
+            label="Phone Number"
             value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            placeholder="03XX-XXXXXXX"
-            className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
+            onChange={(val) => {
+              setPhone(val);
+              setConfirmPhoneChange(false);
+            }}
+            required={false}
           />
+          {shouldConfirmPhoneOverwrite(userProfile?.phone, phone) && (
+            <label className="mt-1.5 flex items-start gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmPhoneChange}
+                onChange={(e) => setConfirmPhoneChange(e.target.checked)}
+                className="mt-0.5 accent-[#0B5ED7]"
+              />
+              <span>
+                Confirm replacing your saved phone ({formatPhoneForDisplay(userProfile?.phone)}) with this new number.
+              </span>
+            </label>
+          )}
         </div>
         <div className="sm:col-span-2">
           <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address (Read-only)</label>
@@ -1575,23 +1759,25 @@ export const BuyerProfileSettingsSection: React.FC = () => {
             className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-500 cursor-not-allowed"
           />
         </div>
+        <InternationalLocationFields
+          idPrefix="profile"
+          country={countryName}
+          province={province}
+          city={city}
+          onChange={(next) => {
+            setCountryName(next.country);
+            setProvince(next.province);
+            setCity(next.city);
+          }}
+        />
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">City</label>
-          <input
-            maxLength={80}
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-            placeholder="e.g., Islamabad"
-            className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Postal Code</label>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Postal / ZIP Code</label>
           <input
             maxLength={20}
+            dir="ltr"
             value={postalCode}
             onChange={(e) => setPostalCode(e.target.value)}
-            placeholder="e.g., 44000"
+            placeholder={getCountryPostalPlaceholder(countryName)}
             className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
           />
         </div>
@@ -1601,7 +1787,7 @@ export const BuyerProfileSettingsSection: React.FC = () => {
             maxLength={300}
             value={address}
             onChange={(e) => setAddress(e.target.value)}
-            placeholder="Street address, area, house number"
+            placeholder={getCountryAddressPlaceholder(countryName)}
             className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
           />
         </div>

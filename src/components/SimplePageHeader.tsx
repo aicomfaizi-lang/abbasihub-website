@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Search, ShoppingCart, X } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { AppView } from '../types/marketplace';
 import { OnlineStatusDot } from './OfflineCenter';
 import { ModeSwitcherToggle } from './ModeSwitcherToggle';
 
-function getPageTitle(view: AppView, categoryName?: string): string {
+function getPageTitle(view: AppView, categoryName?: string, websiteName = 'ABBASIHUB'): string {
   switch (view) {
     case 'category':
       return categoryName || 'Categories';
@@ -40,7 +41,7 @@ function getPageTitle(view: AppView, categoryName?: string): string {
     case 'forgot-password':
       return 'Forgot Password';
     default:
-      return 'ABBASI HUB';
+      return websiteName;
   }
 }
 
@@ -63,6 +64,7 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
     goBack,
     translateCat,
   } = useMarketplace();
+  const { websiteName } = useSiteConfig();
   const [searchOpen, setSearchOpen] = useState(false);
   const headerRef = useRef<HTMLElement | null>(null);
   const isSellerView = Boolean(firebaseUser) && ((activeMode === 'seller' && hasSellerRole) || view === 'seller-onboarding');
@@ -103,6 +105,7 @@ export const SimplePageHeader: React.FC<{ onHeightChange?: (height: number) => v
               ? translateCat(currentCat.id, currentCat.name)
               : 'Categories'
       : undefined,
+    websiteName,
   );
 
   const handleSubmit = (e: React.FormEvent) => {

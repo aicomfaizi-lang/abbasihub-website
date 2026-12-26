@@ -10,7 +10,6 @@ import { db } from './firebase';
 import {
   DEMO_ORDERS,
   DEMO_PRODUCTS,
-  DEMO_REVIEWS,
   DEMO_SELLERS,
 } from '../data/demoCatalog';
 
@@ -37,8 +36,8 @@ async function commitDocsInChunks<T extends { id?: string; sellerId?: string }>(
 
 /**
  * Ensures dedicated Firestore demo collections (`demoSellers`, `demoProducts`,
- * `demoReviews`, `demoOrders`) are populated without ever touching real
- * `sellers`, `products`, `reviews`, or `orders` collections.
+ * `demoOrders`) are populated without ever touching real `sellers`, `products`,
+ * `reviews`, or `orders` collections, and without seeding fake reviews.
  */
 export async function ensureDemoCollectionsSeeded(force = false): Promise<{
   sellers: number;
@@ -64,7 +63,7 @@ export async function ensureDemoCollectionsSeeded(force = false): Promise<{
         return {
           sellers: DEMO_SELLERS.length,
           products: DEMO_PRODUCTS.length,
-          reviews: DEMO_REVIEWS.length,
+          reviews: 0,
           orders: DEMO_ORDERS.length,
           alreadySeeded: true,
         };
@@ -74,12 +73,12 @@ export async function ensureDemoCollectionsSeeded(force = false): Promise<{
     }
   }
 
-  const [sellers, products, reviews, orders] = await Promise.all([
+  const [sellers, products, orders] = await Promise.all([
     commitDocsInChunks('demoSellers', DEMO_SELLERS, (s) => s.sellerId),
     commitDocsInChunks('demoProducts', DEMO_PRODUCTS, (p) => p.id),
-    commitDocsInChunks('demoReviews', DEMO_REVIEWS, (r) => r.id),
     commitDocsInChunks('demoOrders', DEMO_ORDERS, (o) => o.id),
   ]);
+  const reviews = 0;
 
   await setDoc(
     doc(db, WEBSITE_SETTINGS_COLLECTION, WEBSITE_SETTINGS_DOC_ID),

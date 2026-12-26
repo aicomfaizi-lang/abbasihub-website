@@ -10,6 +10,7 @@ import {
   translateInstructionAsync,
   translateInstructionSync,
 } from '../i18n/instructionTranslator';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 interface Props {
   account: ConfiguredManualMethod;
@@ -17,7 +18,7 @@ interface Props {
 }
 
 export const ManualPaymentAccountBox: React.FC<Props> = ({ account, amountLabel }) => {
-  const { language, ap } = useMarketplace();
+  const { language, ap, paymentMethodLogos } = useMarketplace();
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const rawInstructions = (account.instructions || '').trim();
@@ -98,13 +99,11 @@ export const ManualPaymentAccountBox: React.FC<Props> = ({ account, amountLabel 
     <div className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 text-xs ${theme.wrap}`}>
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 font-bold text-slate-900">
-          <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${theme.iconBg}`}>
-            {account.id === 'bank' ? (
-              <Landmark className="w-4 h-4" />
-            ) : (
-              <Smartphone className="w-4 h-4" />
-            )}
-          </span>
+          <PaymentMethodLogo
+            method={account.id}
+            customLogos={paymentMethodLogos}
+            size="md"
+          />
           <span>
             {formatAppString(ap.manualAccountDetailsTitle, { method: localizedMethodLabel })}
           </span>

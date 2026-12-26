@@ -1,7 +1,12 @@
 import { FulfillmentMode } from '../types/marketplace';
+import { resolveWebsiteName } from './websiteBranding';
 
 export const FBA_STORAGE_KEY = 'abbasihub_fba_enabled';
 export const FBA_DISABLED_MESSAGE = 'AbbasiHub Fulfilled is currently disabled by Admin';
+
+export function getFbaDisabledMessage(siteName?: string | null): string {
+  return `${resolveWebsiteName(siteName)} Fulfilled is currently disabled by Admin`;
+}
 
 export function normalizeFulfillmentMode(mode?: string | null): FulfillmentMode {
   return String(mode || '').toUpperCase() === 'FBA' ? 'FBA' : 'FBM';
@@ -23,9 +28,10 @@ export function resolveEffectiveFulfillmentMode(
 export function getFulfillmentBadgeMeta(
   mode?: string | null,
   fbaEnabled = false,
+  siteName?: string | null,
 ): {
   mode: FulfillmentMode;
-  label: 'Seller Fulfilled' | 'AbbasiHub Fulfilled';
+  label: string;
   shortLabel: 'FBM' | 'FBA';
   className: string;
   isAbbasiHubFulfilled: boolean;
@@ -34,7 +40,7 @@ export function getFulfillmentBadgeMeta(
   if (effectiveMode === 'FBA') {
     return {
       mode: 'FBA',
-      label: 'AbbasiHub Fulfilled',
+      label: `${resolveWebsiteName(siteName)} Fulfilled`,
       shortLabel: 'FBA',
       className: 'bg-blue-50 text-[#0B5ED7] border-blue-200',
       isAbbasiHubFulfilled: true,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
 import {
   Activity,
@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import { isPrimarySuperAdminEmail } from '../../lib/marketplaceReset';
 import { callSetAdminRoleClaim, USE_CLOUD_FUNCTIONS } from '../../lib/secureBackend';
 import { HeroSectionManager, TodaysDealsManager } from './HeroAndDealsManager';
@@ -530,12 +531,17 @@ export const GeneralSettingsPanel: React.FC<{
   togglingFba = false,
   onToggleFba,
 }) => {
+  const { websiteName } = useSiteConfig();
   const [subTab, setSubTab] = useState<'general' | 'footer' | 'fulfillment' | 'currency' | 'hero' | 'deals'>('general');
   const [draft, setDraft] = useState<GeneralSettingsConfig>(settings);
   const [saving, setSaving] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resettingData, setResettingData] = useState(false);
   const canResetMarketplace = isPrimarySuperAdminEmail(adminEmail);
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
 
   const safeLog = onLog || (async () => {});
   const safeToast = showToast || (() => {});
@@ -628,7 +634,7 @@ export const GeneralSettingsPanel: React.FC<{
               <Truck className="w-5 h-5 text-[#0B5ED7]" /> Fulfillment Settings (FBA / FBM)
             </h1>
             <p className="text-xs text-slate-500">
-              Control whether sellers and buyers can use AbbasiHub Fulfilled (FBA). Saved in Firestore <code>settings/websiteSettings</code>.
+              Control whether sellers and buyers can use {websiteName} Fulfilled (FBA). Saved in Firestore <code>settings/websiteSettings</code>.
             </p>
           </div>
 
@@ -641,7 +647,7 @@ export const GeneralSettingsPanel: React.FC<{
                   ) : (
                     <Lock className="w-4 h-4 text-amber-600" />
                   )}
-                  <span>Enable AbbasiHub Fulfilled (FBA)</span>
+                  <span>Enable {websiteName} Fulfilled (FBA)</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span
@@ -654,7 +660,7 @@ export const GeneralSettingsPanel: React.FC<{
                     {fbaEnabled ? (
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        FBA ON — Sellers &amp; Buyers can use AbbasiHub Fulfilled
+                        FBA ON — Sellers &amp; Buyers can use {websiteName} Fulfilled
                       </>
                     ) : (
                       <>
@@ -671,7 +677,7 @@ export const GeneralSettingsPanel: React.FC<{
                   type="button"
                   role="switch"
                   aria-checked={fbaEnabled}
-                  aria-label="Enable AbbasiHub Fulfilled (FBA)"
+                  aria-label={`Enable ${websiteName} Fulfilled (FBA)`}
                   disabled={togglingFba}
                   onClick={() => void onToggleFba(!fbaEnabled)}
                   className={`h-9 px-4 rounded-xl text-xs font-extrabold inline-flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 shadow-2xs shrink-0 ${
@@ -719,11 +725,11 @@ export const GeneralSettingsPanel: React.FC<{
                   ) : (
                     <Lock className="w-4 h-4 text-slate-500" />
                   )}
-                  AbbasiHub Fulfilled (FBA) — {fbaEnabled ? 'Active' : 'Locked by Admin'}
+                  {websiteName} Fulfilled (FBA) — {fbaEnabled ? 'Active' : 'Locked by Admin'}
                 </div>
                 <p className="leading-relaxed">
                   {fbaEnabled
-                    ? 'Enabled: Sellers can choose AbbasiHub Fulfilled (FBA) on products, Buyers see the AbbasiHub Fulfilled badge, and AbbasiHub handles delivery and escrow payment settlement.'
+                    ? `Enabled: Sellers can choose ${websiteName} Fulfilled (FBA) on products, Buyers see the ${websiteName} Fulfilled badge, and ${websiteName} handles delivery and escrow payment settlement.`
                     : 'Locked: Hidden/disabled for Sellers and Buyers. Products display "Seller Fulfilled" only, and FBA wallet escrow logic stays dormant until turned ON.'}
                 </p>
               </div>

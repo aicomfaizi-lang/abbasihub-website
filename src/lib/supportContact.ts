@@ -1,3 +1,5 @@
+import { resolveWebsiteName } from './websiteBranding';
+
 export const OFFICIAL_SUPPORT_EMAIL = 'abbaskaghulam04@gmail.com';
 export const DEFAULT_SUPPORT_PHONE = '03168703692';
 
@@ -8,7 +10,7 @@ const LEGACY_PLACEHOLDER_EMAILS = new Set([
 
 /**
  * Returns the configured support email, automatically replacing legacy placeholder
- * defaults with the official ABBASIHUB Gmail support inbox.
+ * defaults with the official Gmail support inbox.
  */
 export function resolveSupportEmail(raw?: string | null): string {
   const cleaned = String(raw || '').trim();
@@ -24,7 +26,8 @@ export function resolveSupportEmail(raw?: string | null): string {
  */
 export function buildWhatsAppSupportUrl(
   rawPhone?: string | null,
-  message = 'Hello ABBASIHUB Support, I need help with my order.',
+  message?: string,
+  siteName?: string | null,
 ): string | null {
   const digits = String(rawPhone || '').replace(/\D/g, '');
   if (digits.length < 10 || digits.length > 15) return null;
@@ -38,5 +41,10 @@ export function buildWhatsAppSupportUrl(
     normalized = `92${digits}`;
   }
 
-  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
+  const finalMessage =
+    message && message.trim()
+      ? message
+      : `Hello ${resolveWebsiteName(siteName)} Support, I need help with my order.`;
+
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(finalMessage)}`;
 }

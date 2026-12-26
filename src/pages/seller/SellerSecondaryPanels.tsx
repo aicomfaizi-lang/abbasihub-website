@@ -17,10 +17,13 @@ import {
   Wallet,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import { exportToCsv } from '../../lib/adminPermissions';
 import { getOrderStatusLabel } from '../../lib/orderTracking';
 import { getMainProductImage } from '../../lib/productImages';
 import { formatPrice } from '../../data/catalog';
+import { toInternationalPhone, validateAccountOrCheckoutPhone } from '../../lib/phoneValidation';
+import { PhoneNumberInput } from '../../components/PhoneNumberInput';
 import {
   ChatThread,
   Coupon,
@@ -134,7 +137,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
 
   // Verification editable fields
   const [verPhone, setVerPhone] = useState(
-    sellerVerification?.phone || sellerRequest?.verification?.phone || '',
+    () => toInternationalPhone(sellerVerification?.phone || sellerRequest?.verification?.phone) || '',
   );
   const [verAddress, setVerAddress] = useState(
     sellerVerification?.businessAddress || sellerRequest?.verification?.businessAddress || '',
@@ -191,7 +194,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E5EAF2] p-4">
             <div className="text-xs text-[#758197]">Active Policy</div>
             <div className="text-xs font-semibold text-[#17233B] mt-1.5 line-clamp-2">
-              {sellerStore?.policies || 'Standard nationwide dispatch within 24–48 hours.'}
+              {sellerStore?.policies || 'Standard global dispatch within 24–48 hours.'}
             </div>
           </div>
         </div>
@@ -871,19 +874,25 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
     const handleSaveVerification = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!effectiveSellerId) return;
+      const phoneCheck = validateAccountOrCheckoutPhone(verPhone, sellerStore?.country || 'PK', { required: false });
+      if (verPhone.trim() && !phoneCheck.valid) {
+        showToast(phoneCheck.error || 'Please enter a valid business phone number.', 'error');
+        return;
+      }
       setSavingVer(true);
       const now = new Date().toISOString();
+      const savedPhone = (verPhone.trim() ? phoneCheck.normalized : '').slice(0, 32);
       try {
         const ref = doc(db, 'sellerVerifications', effectiveSellerId);
         if (sellerVerification) {
           await updateDoc(ref, {
-            phone: verPhone.trim().slice(0, 32),
+            phone: savedPhone,
             businessAddress: verAddress.trim().slice(0, 300),
             updatedAt: now,
           });
           onRefreshVerification({
             ...sellerVerification,
-            phone: verPhone.trim(),
+            phone: savedPhone,
             businessAddress: verAddress.trim(),
             updatedAt: now,
           });
@@ -944,7 +953,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
             <div className="font-bold text-[#17233B] mt-0.5">{effectiveStoreName}</div>
           </div>
           <div>
-            <div className="text-[#758197]">CNIC / Identity Number</div>
+            <div className="text-[#758197]">Government ID / Passport / CNIC</div>
             <div className="font-mono font-bold text-[#17233B] mt-0.5">
               {sellerVerification?.cnicNumber || sellerRequest?.verification?.cnicNumber || 'Verified by Admin'}
             </div>
@@ -953,7 +962,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
             <div className="text-[#758197]">Location</div>
             <div className="font-bold text-[#17233B] mt-0.5">
               {[sellerStore?.city, sellerStore?.province, sellerStore?.country].filter(Boolean).join(', ') ||
-                'Pakistan'}
+                'Not specified'}
             </div>
           </div>
         </div>
@@ -967,14 +976,12 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-[#17233B] mb-1">
-                Verified Business Phone
-              </label>
-              <input
+              <PhoneNumberInput
+                id="seller-ver-phone"
+                label="Verified Business Phone"
                 value={verPhone}
-                onChange={(e) => setVerPhone(e.target.value)}
-                placeholder="03XX-XXXXXXX"
-                className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none focus:border-[#0964D8]"
+                onChange={setVerPhone}
+                required={false}
               />
             </div>
             <div>
@@ -1143,7 +1150,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
       setTicketSubject('');
       setTicketMessage('');
       onRefreshTickets();
-      showToast('Support ticket submitted to ABBASIHUB Admin Support.', 'success');
+      showToast(`Support ticket submitted to ${websiteName} Admin Support.`, 'success');
     } catch {
       showToast('Failed to submit support ticket.', 'error');
     } finally {

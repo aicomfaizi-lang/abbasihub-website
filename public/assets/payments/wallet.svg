@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Buyer Wallet">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0B5ED7"/>
+  <rect x="12" y="18" width="40" height="29" rx="6" fill="#FFFFFF"/>
+  <path d="M12 24a6 6 0 016-6h26a4 4 0 014 4v2H12v0z" fill="#BFDBFE"/>
+  <rect x="35" y="29" width="19" height="10" rx="3.5" fill="#0B5ED7"/>
+  <circle cx="41.5" cy="34" r="2.6" fill="#FDE047"/>
+</svg>

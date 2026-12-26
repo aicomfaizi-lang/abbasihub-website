@@ -24,6 +24,8 @@ import {
 } from '../lib/footerSettings';
 import { buildWhatsAppSupportUrl, resolveSupportEmail } from '../lib/supportContact';
 import { stripHtmlToPlainText } from '../lib/richTextHtml';
+import { replaceBrandDisplayName } from '../lib/websiteBranding';
+import { BrandLogoMark } from './BrandLogoMark';
 import { PWAInstallButton } from './OfflineCenter';
 import { SafeStyledHtml } from './SafeStyledHtml';
 import { SupportContactForm } from './SupportContactForm';
@@ -46,7 +48,7 @@ function safeExternalUrl(url: string): string | null {
 
 export const Footer: React.FC = () => {
   const { navigate, showToast, t, ap } = useMarketplace();
-  const { config, footerSettings } = useSiteConfig();
+  const { config, websiteName, websiteTagline, hasCustomTagline, footerSettings } = useSiteConfig();
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [openSectionId, setOpenSectionId] = useState<string | null>(null);
@@ -149,7 +151,10 @@ export const Footer: React.FC = () => {
   const footerSections: FooterSectionGroup[] = [
     {
       id: 'about',
-      title: footerSettings.aboutHeading || 'ABOUT ABBASIHUB',
+      title: replaceBrandDisplayName(
+        footerSettings.aboutHeading || `ABOUT ${websiteName.toUpperCase()}`,
+        websiteName,
+      ),
       links: footerSettings.aboutLinks,
     },
     {
@@ -184,7 +189,7 @@ export const Footer: React.FC = () => {
         subscribedAt: new Date().toISOString(),
       });
       setEmail('');
-      showToast('Subscribed to ABBASIHUB offers!', 'success');
+      showToast(`Subscribed to ${websiteName} offers!`, 'success');
     } catch {
       showToast('Could not subscribe right now. Please try again later.', 'error');
     } finally {
@@ -207,28 +212,21 @@ export const Footer: React.FC = () => {
   );
 
   return (
-    <footer className="bg-[#0B1F3A] text-slate-200 mt-12 pb-20">
+    <footer className="w-full max-w-full overflow-x-clip bg-[#0B1F3A] text-slate-200 mt-12 pb-20 min-[769px]:pb-0">
       {/* Main Footer Grid */}
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 pt-12 pb-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10">
         {/* Brand, Contact Info & Direct Customer Support */}
         <div className="lg:col-span-5 space-y-5">
           <div>
             <div className="flex items-center gap-2.5 mb-3">
-              {config.header.logoImage ? (
-                <img
-                  src={config.header.logoImage}
-                  alt={stripHtmlToPlainText(footerSettings.brandHeading) || config.header.logoText || 'ABBASIHUB'}
-                  className="w-9 h-9 rounded-lg object-cover border border-white/15 shrink-0 bg-white"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-lg bg-[#0B5ED7] text-white flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-5 h-5" />
-                </div>
-              )}
+              <BrandLogoMark
+                className="w-9 h-9 rounded-lg border border-white/15"
+                textClassName="text-base font-display font-extrabold"
+              />
               <div className="font-display font-extrabold text-xl text-white tracking-tight min-w-0 flex-1">
                 <SafeStyledHtml
-                  html={footerSettings.brandHeading}
-                  fallback={config.header.logoText || 'ABBASIHUB'}
+                  html={replaceBrandDisplayName(footerSettings.brandHeading || '', websiteName)}
+                  fallback={websiteName}
                 />
               </div>
             </div>
@@ -291,7 +289,7 @@ export const Footer: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 {footerSettings.showEmailSupportButton && (
                   <a
-                    href={`mailto:${supportEmail}?subject=${encodeURIComponent('ABBASIHUB Marketplace Support')}`}
+                    href={`mailto:${supportEmail}?subject=${encodeURIComponent(`${websiteName} Marketplace Support`)}`}
                     className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0B5ED7] text-white text-xs font-semibold hover:bg-[#094BB0] transition-colors"
                   >
                     <Mail className="w-4 h-4 shrink-0" />
@@ -439,13 +437,13 @@ export const Footer: React.FC = () => {
         </div>
       </div>
 
-      {/* Newsletter & Supported Payment Methods Row */}
+      {/* Newsletter & Supported Payment Methods (Two clean rows on desktop) */}
       {(footerSettings.showNewsletter || hasVisiblePaymentLogos) && (
         <div className="border-t border-white/10">
-          <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-2 gap-6 items-start lg:items-center">
-            {footerSettings.showNewsletter ? (
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="sm:min-w-[190px]">
+          <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 flex flex-col gap-5 min-w-0">
+            {footerSettings.showNewsletter && (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-6 min-w-0">
+                <div className="min-w-0 sm:max-w-md">
                   <SafeStyledHtml
                     as="h4"
                     html={footerSettings.newsletterHeading}
@@ -459,7 +457,10 @@ export const Footer: React.FC = () => {
                     className="text-xs text-slate-300 mt-0.5"
                   />
                 </div>
-                <form onSubmit={handleSubscribe} className="flex gap-2 flex-1 max-w-md w-full">
+                <form
+                  onSubmit={handleSubscribe}
+                  className="flex gap-2 w-full sm:flex-1 sm:max-w-md min-w-0"
+                >
                   <input
                     type="email"
                     value={email}
@@ -470,21 +471,23 @@ export const Footer: React.FC = () => {
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="h-10 px-4 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                    className="h-10 px-4 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
                   >
-                    <Mail className="w-4 h-4" />
+                    <Mail className="w-4 h-4 shrink-0" />
                     {t.join}
                   </button>
                 </form>
               </div>
-            ) : (
-              <div />
             )}
 
             {hasVisiblePaymentLogos && (
-              <div className="min-w-0 w-full lg:text-right space-y-2.5">
+              <div
+                className={`min-w-0 w-full space-y-2.5 ${
+                  footerSettings.showNewsletter ? 'pt-5 border-t border-white/10' : ''
+                }`}
+              >
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                  <CreditCard className="w-3.5 h-3.5 text-blue-400" />
+                  <CreditCard className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                   <span>{ap.supportedPaymentMethods}</span>
                 </div>
                 <SupportedPaymentsMarquee visibility={footerSettings.paymentLogos} />
@@ -496,19 +499,19 @@ export const Footer: React.FC = () => {
 
       {/* Bottom Copyright & Back to Top Bar */}
       <div className="border-t border-white/10">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-300">
-          <div className="flex flex-col sm:flex-row items-center gap-2 text-center sm:text-left">
-            <span className="inline-flex items-center gap-1.5">
+        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-300 min-w-0">
+          <div className="flex flex-col sm:flex-row items-center gap-2 text-center sm:text-left min-w-0">
+            <span className="inline-flex items-center gap-1.5 min-w-0">
               <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
               <SafeStyledHtml
-                html={footerSettings.copyrightText}
-                fallback={`© ${new Date().getFullYear()} ABBASIHUB (abbasihub.pk). All rights reserved.`}
+                html={replaceBrandDisplayName(footerSettings.copyrightText || '', websiteName)}
+                fallback={`© ${new Date().getFullYear()} ${websiteName} (abbasihub.pk). All rights reserved.`}
               />
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <span className="hidden sm:inline">{t.tagline}</span>
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-3 shrink-0">
+            <span className="hidden sm:inline">{hasCustomTagline ? websiteTagline : t.tagline}</span>
             {footerSettings.showBackToTopButton && (
               <>
                 <span aria-hidden="true" className="text-slate-500 hidden sm:inline">
@@ -517,9 +520,9 @@ export const Footer: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleBackToTop}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-slate-100 hover:text-white hover:bg-white/20 text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-slate-100 hover:text-white hover:bg-white/20 text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
-                  <ArrowUp className="w-3.5 h-3.5" />
+                  <ArrowUp className="w-3.5 h-3.5 shrink-0" />
                   {ap.backToTop}
                 </button>
               </>

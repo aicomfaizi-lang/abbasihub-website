@@ -27,6 +27,7 @@ import {
   PRODUCT_SIZE_WARNING_MESSAGE,
 } from '../lib/productImages';
 import { ExternalImageHostProvider, ImageHostSettings } from '../types/marketplace';
+import { useSiteConfig } from '../context/SiteConfigContext';
 
 const LOCAL_PROVIDER_KEY = 'abbasihub_product_image_provider_v1';
 
@@ -43,6 +44,7 @@ export const ProductMultiImageUploader: React.FC<ProductMultiImageUploaderProps>
   showToast,
   isAdmin = false,
 }) => {
+  const { websiteName } = useSiteConfig();
   const [hostSettings, setHostSettings] = useState<ImageHostSettings>(() => {
     try {
       const saved = localStorage.getItem(LOCAL_PROVIDER_KEY) as ExternalImageHostProvider | null;
@@ -117,7 +119,7 @@ export const ProductMultiImageUploader: React.FC<ProductMultiImageUploaderProps>
       }
     }
     if (nextProvider === 'abbasihub_direct') {
-      showToast('Provider: AbbasiHub Direct Upload selected', 'success');
+      showToast(`Provider: ${websiteName} Direct Upload selected`, 'success');
     }
   };
 
@@ -149,7 +151,7 @@ export const ProductMultiImageUploader: React.FC<ProductMultiImageUploaderProps>
         if (hostSettings.provider === 'abbasihub_direct') {
           uploadedUrl = await compressProductImageDirect(file);
         } else if (hostSettings.provider === 'custom_url') {
-          showToast('Direct URL mode active — paste an https:// image URL below or switch to AbbasiHub Direct Upload.', 'info');
+          showToast(`Direct URL mode active — paste an https:// image URL below or switch to ${websiteName} Direct Upload.`, 'info');
           break;
         } else {
           const res = await uploadBannerToExternalHost({
@@ -283,7 +285,7 @@ export const ProductMultiImageUploader: React.FC<ProductMultiImageUploaderProps>
             onChange={(e) => void handleProviderChange(e.target.value as ExternalImageHostProvider)}
             className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 outline-none focus:border-[#0B5ED7]"
           >
-            <option value="abbasihub_direct">AbbasiHub Direct Upload (Built-in)</option>
+            <option value="abbasihub_direct">{websiteName} Direct Upload (Built-in)</option>
             <option value="cloudinary">Cloudinary</option>
             <option value="imgbb">ImgBB</option>
             <option value="custom_url">Direct HTTPS URL</option>
@@ -368,7 +370,7 @@ export const ProductMultiImageUploader: React.FC<ProductMultiImageUploaderProps>
             <div className="text-[11px] text-slate-600 text-center sm:text-left">
               {isDirectMode ? (
                 <span>
-                  Drag &amp; drop or choose 1–6 images from gallery. Auto-compressed under 800KB directly inside AbbasiHub.
+                  Drag &amp; drop or choose 1–6 images from gallery. Auto-compressed under 800KB directly inside {websiteName}.
                 </span>
               ) : (
                 <span>

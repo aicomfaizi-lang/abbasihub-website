@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  Download,
   Eye,
   FolderTree,
   Loader2,
@@ -48,6 +49,8 @@ import {
   SellerVerification,
 } from '../../types/marketplace';
 import { getEffectivePaymentStatus, getOrderPaymentStatusBadge } from '../../lib/manualPayments';
+import { exportToCsv } from '../../lib/adminPermissions';
+import { formatPhoneForDisplay } from '../../lib/phoneValidation';
 
 const formatPkr = (amount: number) => `Rs ${Math.round(amount || 0).toLocaleString()}`;
 
@@ -124,7 +127,7 @@ export const WebsiteControlsCard: React.FC<{
             Demo Mode ON - Showing Demo Data alongside Real Marketplace Data
           </div>
           <p>
-            Displaying 3 demo sellers (Karachi Store, Lahore Mart, Islamabad Shop), 20 demo products, 5 reviews per demo product, and display-only demo orders together with approved real stores (like Akbar Mart). Demo data is strictly isolated in <code>demoProducts</code>, <code>demoSellers</code>, <code>demoReviews</code>, and <code>demoOrders</code> — demo orders never enter real <code>orders</code>.
+            Displaying 3 demo sellers (Karachi Store, Lahore Mart, Islamabad Shop), 20 demo products, and display-only demo orders together with approved real stores (like Akbar Mart). Demo data is strictly isolated in <code>demoProducts</code>, <code>demoSellers</code>, and <code>demoOrders</code> — demo orders never enter real <code>orders</code>, and no fake reviews are shown.
           </p>
         </>
       ) : (
@@ -133,7 +136,7 @@ export const WebsiteControlsCard: React.FC<{
             Demo Mode OFF - Showing Real Data Only
           </div>
           <p>
-            All demo products, demo sellers, demo reviews, and demo orders are hidden. Only real approved stores (like Akbar Mart) and live Firestore records are shown. Saved in Firestore <code>settings/websiteSettings</code>.
+            All demo products, demo sellers, and demo orders are hidden. Only real approved stores (like Akbar Mart) and live Firestore records are shown. Saved in Firestore <code>settings/websiteSettings</code>.
           </p>
         </>
       )}
@@ -558,7 +561,9 @@ export const SuperAdminSellersPanel: React.FC<{
                       </td>
                       <td className={tdCls}>
                         <div>{s.city || '—'}</div>
-                        <div className="text-[11px] text-slate-400">{s.country || 'Pakistan'}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {[s.province, s.country].filter(Boolean).join(', ') || '—'}
+                        </div>
                       </td>
                       <td className={`${tdCls} font-semibold tabular-nums`}>{s.commissionRate ?? 10}%</td>
                       <td className={tdCls}>
@@ -698,7 +703,7 @@ export const SuperAdminSellersPanel: React.FC<{
                 <div className="font-bold text-slate-900 uppercase text-[11px]">Owner &amp; KYC</div>
                 <div><strong>Owner UID:</strong> <span className="font-mono">{detailSeller.ownerId}</span></div>
                 <div><strong>Full Name:</strong> {linkedRequest?.verification?.fullName || '—'}</div>
-                <div><strong>Phone:</strong> {linkedRequest?.verification?.phone || '—'}</div>
+                <div><strong>Phone:</strong> <span dir="ltr">{formatPhoneForDisplay(linkedRequest?.verification?.phone) || '—'}</span></div>
                 <div><strong>CNIC:</strong> {linkedRequest?.verification?.cnicNumber || '—'}</div>
                 <div><strong>Address:</strong> {linkedRequest?.verification?.businessAddress || '—'}</div>
               </div>
@@ -1261,8 +1266,8 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
                     <td className={`${tdCls} font-mono font-bold text-[#0B5ED7]`}>{o.id}</td>
                     <td className={tdCls}>
                       <div className="font-semibold text-slate-900">{o.buyerName}</div>
-                      <div className="text-[11px] text-slate-400">
-                        {o.buyerPhone} · {o.city}
+                      <div className="text-[11px] text-slate-400" dir="ltr">
+                        {formatPhoneForDisplay(o.buyerPhone)} · {o.city}
                       </div>
                     </td>
                     <td className={`${tdCls} uppercase`}>
@@ -1346,8 +1351,8 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
                 <h3 className="font-display font-extrabold text-lg text-slate-900">
                   Order #{selectedOrder.id}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  {selectedOrder.buyerName} · {selectedOrder.buyerPhone}
+                <p className="text-xs text-slate-500" dir="ltr">
+                  {selectedOrder.buyerName} · {formatPhoneForDisplay(selectedOrder.buyerPhone)}
                 </p>
               </div>
               <button
@@ -1359,7 +1364,17 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
               </button>
             </div>
             <div className="p-3.5 rounded-xl bg-slate-50 text-xs space-y-1">
-              <div><strong>Address:</strong> {selectedOrder.shippingAddress}, {selectedOrder.city}</div>
+              <div>
+                <strong>Address:</strong>{' '}
+                {[
+                  selectedOrder.shippingAddress,
+                  [selectedOrder.city, selectedOrder.province].filter(Boolean).join(', '),
+                  selectedOrder.postalCode,
+                  selectedOrder.country,
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+              </div>
               <div>
                 <strong>Payment:</strong> {selectedOrder.paymentMethod.toUpperCase()}{' '}
                 {(() => {
@@ -1416,6 +1431,7 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
     po: PayoutRequest,
     status: PayoutRequest['status'],
     paidVia?: string,
+    meta?: { adminTid?: string; proofUrl?: string; adminNote?: string },
   ) => Promise<void>;
 }> = ({
   commissionRate,
@@ -1429,6 +1445,11 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
   onUpdatePayoutStatus,
 }) => {
   const [payoutFilter, setPayoutFilter] = useState<'all' | 'pending' | 'approved' | 'paid' | 'rejected'>('all');
+  const [payModal, setPayModal] = useState<{ po: PayoutRequest; paidVia: string } | null>(null);
+  const [payRefTid, setPayRefTid] = useState('');
+  const [payProofUrl, setPayProofUrl] = useState('');
+  const [payNote, setPayNote] = useState('');
+  const [payBusy, setPayBusy] = useState(false);
 
   const isExcludedOrder = (status: SellerOrder['fulfillmentStatus']) =>
     status === 'cancelled' || status === 'refunded' || status === 'return_requested';
@@ -1557,13 +1578,36 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="font-display font-bold text-xl text-slate-900">
-          Commission &amp; Seller Payouts (Admin Escrow)
-        </h2>
-        <p className="text-xs text-slate-500">
-          Customer payments via JazzCash, Easypaisa, Bank, and Card are held by Admin first. Once an order is Delivered, seller earnings move to Available for Payout for settlement.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display font-bold text-xl text-slate-900">
+            Commission &amp; Seller Payouts (Admin Escrow)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Customer payments via JazzCash, Easypaisa, Bank, and Card are held by Admin first. Once an order is Delivered, seller earnings move to Available for Payout for settlement.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            exportToCsv('abbasihub-financial-settlement-report.csv', [
+              ['Seller ID', 'Store Name', 'Sales PKR', 'Platform Commission PKR', 'Pending Escrow PKR', 'Available Payout PKR', 'Requested PKR', 'Paid Out PKR'],
+              ...sellerBalances.map((r) => [
+                r.sellerId,
+                r.storeName,
+                r.sales,
+                r.commission,
+                r.pendingEscrow,
+                r.available,
+                r.requested,
+                r.paid,
+              ]),
+            ])
+          }
+          className="h-9 px-3.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" /> Export Settlement CSV
+        </button>
       </div>
 
       {/* 4 Escrow & Commission Summary Cards */}
@@ -1732,7 +1776,12 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
                           <>
                             <button
                               type="button"
-                              onClick={() => void onUpdatePayoutStatus(po, 'paid', 'JazzCash')}
+                              onClick={() => {
+                                setPayModal({ po, paidVia: 'JazzCash' });
+                                setPayRefTid(po.adminTid || '');
+                                setPayProofUrl(po.proofUrl || '');
+                                setPayNote(po.adminNote || '');
+                              }}
                               className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
                             >
                               Mark Paid (JazzCash)
@@ -1740,13 +1789,15 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
                             {po.payoutMethod && po.payoutMethod !== 'jazzcash' && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  void onUpdatePayoutStatus(
+                                onClick={() => {
+                                  setPayModal({
                                     po,
-                                    'paid',
-                                    po.payoutMethod === 'easypaisa' ? 'Easypaisa' : 'Bank Transfer',
-                                  )
-                                }
+                                    paidVia: po.payoutMethod === 'easypaisa' ? 'Easypaisa' : 'Bank Transfer',
+                                  });
+                                  setPayRefTid(po.adminTid || '');
+                                  setPayProofUrl(po.proofUrl || '');
+                                  setPayNote(po.adminNote || '');
+                                }}
                                 className="h-7 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold cursor-pointer"
                               >
                                 {po.payoutMethod === 'easypaisa' ? 'Paid (Easypaisa)' : 'Paid (Bank)'}
@@ -1935,6 +1986,104 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
           </table>
         </div>
       </div>
+
+      {/* Confirm Seller Payout Settlement Modal */}
+      {payModal && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4"
+          onClick={() => !payBusy && setPayModal(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-display font-extrabold text-base text-slate-900">
+                Confirm Payout Paid ({payModal.paidVia})
+              </h3>
+              <button
+                type="button"
+                disabled={payBusy}
+                onClick={() => setPayModal(null)}
+                className="p-1 rounded hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+              <div><strong>Seller:</strong> {payModal.po.sellerName}</div>
+              <div><strong>Amount:</strong> <span className="font-bold text-emerald-700">{formatPkr(payModal.po.amount)}</span></div>
+              <div><strong>Account:</strong> {payModal.po.accountTitle} · <span className="font-mono">{payModal.po.ibanOrAccount}</span></div>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Transfer Reference / TID (Recommended)
+                </label>
+                <input
+                  value={payRefTid}
+                  onChange={(e) => setPayRefTid(e.target.value)}
+                  placeholder="e.g. JC-8472910384"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono outline-none focus:border-[#0B5ED7]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Payment Proof URL (Optional)
+                </label>
+                <input
+                  value={payProofUrl}
+                  onChange={(e) => setPayProofUrl(e.target.value)}
+                  placeholder="https://... (receipt link)"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Note (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={400}
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                  placeholder="Optional transfer note"
+                  className="w-full p-2.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={payBusy}
+                onClick={() => setPayModal(null)}
+                className="h-9 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={payBusy}
+                onClick={() => {
+                  setPayBusy(true);
+                  void onUpdatePayoutStatus(payModal.po, 'paid', payModal.paidVia, {
+                    adminTid: payRefTid,
+                    proofUrl: payProofUrl,
+                    adminNote: payNote,
+                  }).finally(() => {
+                    setPayBusy(false);
+                    setPayModal(null);
+                  });
+                }}
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {payBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Confirm Mark Paid
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -2303,7 +2452,7 @@ export const SuperAdminAnalyticsPanel: React.FC<{
         id: p.id,
         title: p.title,
         sellerName: p.sellerName,
-        units: p.reviewCount || 0,
+        units: 0,
         revenue: p.price,
       }));
   }, [orders, products]);

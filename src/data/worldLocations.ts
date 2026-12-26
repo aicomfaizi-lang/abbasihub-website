@@ -638,19 +638,27 @@ export const TOP_30_COUNTRIES: CountryLocationData[] = [
   },
 ];
 
-export function findCountryData(countryName: string): CountryLocationData {
-  return (
-    TOP_30_COUNTRIES.find((c) => c.name === countryName || c.code === countryName) ||
-    TOP_30_COUNTRIES[0]
+export const OTHER_LOCATION_OPTION = '__OTHER__';
+
+export function findCountryDataExact(countryNameOrCode: string): CountryLocationData | undefined {
+  const normalized = (countryNameOrCode || '').trim().toLowerCase();
+  if (!normalized) return undefined;
+  return TOP_30_COUNTRIES.find(
+    (c) => c.name.toLowerCase() === normalized || c.code.toLowerCase() === normalized,
   );
 }
 
+export function findCountryData(countryName: string): CountryLocationData {
+  return findCountryDataExact(countryName) || TOP_30_COUNTRIES[0];
+}
+
 export function getProvincesForCountry(countryName: string): ProvinceOrState[] {
-  return findCountryData(countryName).provinces || [];
+  return findCountryDataExact(countryName)?.provinces || [];
 }
 
 export function getCitiesForCountryAndProvince(countryName: string, provinceName: string): string[] {
-  const country = findCountryData(countryName);
+  const country = findCountryDataExact(countryName);
+  if (!country) return [];
   if (country.provinces && country.provinces.length > 0) {
     const matchedProv =
       country.provinces.find((p) => p.name === provinceName) || country.provinces[0];
@@ -658,3 +666,120 @@ export function getCitiesForCountryAndProvince(countryName: string, provinceName
   }
   return country.cities || [];
 }
+
+export function getCountryPhonePlaceholder(countryNameOrCode: string): string {
+  const code = findCountryDataExact(countryNameOrCode)?.code || (countryNameOrCode || '').trim().toUpperCase();
+  const map: Record<string, string> = {
+    PK: '03XX-XXXXXXX (e.g. 0300-1234567)',
+    US: '+1 (212) 209-2834',
+    CA: '+1 (416) 204-0192',
+    GB: '+44 7700 900077',
+    AE: '+971 50 123 4567',
+    SA: '+966 5X XXX XXXX',
+    QA: '+974 3XXX XXXX',
+    IN: '+91 98XXX XXXXX',
+    CN: '+86 13X XXXX XXXX',
+    JP: '+81 90-XXXX-XXXX',
+    KR: '+82 10-XXXX-XXXX',
+    TR: '+90 5XX XXX XX XX',
+    DE: '+49 151 XXXXXXXX',
+    FR: '+33 6 XX XX XX XX',
+    ES: '+34 6XX XXX XXX',
+    IT: '+39 3XX XXX XXXX',
+    NL: '+31 6 XXXXXXXX',
+    AU: '+61 4XX XXX XXX',
+    NZ: '+64 21 XXX XXXX',
+    CH: '+41 79 XXX XX XX',
+    BR: '+55 11 9XXXX-XXXX',
+    RU: '+7 9XX XXX-XX-XX',
+    ID: '+62 8XX-XXXX-XXXX',
+    MY: '+60 1X-XXX XXXX',
+    TH: '+66 8X XXX XXXX',
+    VN: '+84 9X XXX XXXX',
+    BD: '+880 1XXX-XXXXXX',
+    PH: '+63 9XX XXX XXXX',
+    SE: '+46 70 XXX XX XX',
+    NO: '+47 4XX XX XXX',
+  };
+  return map[code] || '+[Country Code] Phone Number';
+}
+
+export function getCountryPostalPlaceholder(countryNameOrCode: string): string {
+  const code = findCountryDataExact(countryNameOrCode)?.code || (countryNameOrCode || '').trim().toUpperCase();
+  const map: Record<string, string> = {
+    PK: 'e.g. 44000',
+    US: 'e.g. 10001',
+    CA: 'e.g. M5V 2T6',
+    GB: 'e.g. SW1A 1AA',
+    AE: 'e.g. 00000 / PO Box',
+    SA: 'e.g. 11564',
+    IN: 'e.g. 110001',
+    DE: 'e.g. 10115',
+    FR: 'e.g. 75001',
+    ES: 'e.g. 28001',
+    IT: 'e.g. 00118',
+    AU: 'e.g. 2000',
+    JP: 'e.g. 100-0001',
+    CN: 'e.g. 100000',
+    TR: 'e.g. 34000',
+    BR: 'e.g. 01310-100',
+  };
+  return map[code] || 'Postal / ZIP Code';
+}
+
+export function getCountryAddressPlaceholder(countryNameOrCode: string): string {
+  const code = findCountryDataExact(countryNameOrCode)?.code || (countryNameOrCode || '').trim().toUpperCase();
+  if (code === 'PK') return 'House / Flat #, Street, Sector / Town, Landmark';
+  if (code === 'AE' || code === 'SA' || code === 'QA') return 'Building, Apartment / Villa, Street, District / PO Box';
+  if (code === 'GB') return 'House Name / Number, Street, Locality';
+  return 'Street Address, Apartment / Suite / Unit, District';
+}
+
+export function getCountryIdMeta(countryNameOrCode: string): {
+  fieldLabel: string;
+  placeholder: string;
+  frontLabel: string;
+  backLabel: string;
+} {
+  const code = findCountryDataExact(countryNameOrCode)?.code || (countryNameOrCode || '').trim().toUpperCase();
+  if (code === 'PK') {
+    return {
+      fieldLabel: 'CNIC / National ID Number',
+      placeholder: 'XXXXX-XXXXXXX-X',
+      frontLabel: 'CNIC / ID Front Photo',
+      backLabel: 'CNIC / ID Back Photo',
+    };
+  }
+  return {
+    fieldLabel: 'Government ID / Passport Number',
+    placeholder: 'National ID, Driver License, or Passport #',
+    frontLabel: 'ID / Passport Front Photo',
+    backLabel: 'ID / Passport Back Photo (Optional)',
+  };
+}
+
+export function getCountryIbanPlaceholder(countryNameOrCode: string): string {
+  const code = findCountryDataExact(countryNameOrCode)?.code || (countryNameOrCode || '').trim().toUpperCase();
+  if (code === 'PK') return 'PKXX XXXX XXXX XXXX XXXX';
+  if (code === 'US') return 'Account # & Routing (ACH / Wire)';
+  if (code === 'GB') return 'Sort Code & Account # / GB IBAN';
+  if (code === 'AE') return 'AEXX XXXX XXXX XXXX XXXX XXX';
+  if (code === 'SA') return 'SAXX XXXX XXXX XXXX XXXX XXXX';
+  if (code === 'IN') return 'Account # & IFSC Code';
+  return 'IBAN / Account Number / SWIFT';
+}
+
+export function formatLocationLine(parts: {
+  address?: string;
+  city?: string;
+  province?: string;
+  postalCode?: string;
+  country?: string;
+}): string {
+  const cityState = [parts.city, parts.province].filter((v) => v && v.trim()).join(', ');
+  return [parts.address, cityState, parts.postalCode, parts.country]
+    .map((v) => (v || '').trim())
+    .filter(Boolean)
+    .join(', ');
+}
+

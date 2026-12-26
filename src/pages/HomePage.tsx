@@ -75,7 +75,7 @@ export const HomePage: React.FC = () => {
     t,
     translateCat,
   } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { config, websiteName } = useSiteConfig();
 
   const categories = useMemo(() => {
     const configCatMap = new Map(config.categories.map((c) => [c.id, c]));
@@ -447,15 +447,21 @@ export const HomePage: React.FC = () => {
                       )}
                     </div>
                     <span className="text-xs font-semibold text-slate-700 flex items-center gap-1 tabular-nums">
-                      <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                      {(Number(seller.rating) || 5).toFixed(1)}
+                      <Star
+                        className={`w-3.5 h-3.5 ${
+                          (seller.reviewCount ?? 0) > 0
+                            ? 'text-amber-400 fill-amber-400'
+                            : 'text-slate-300'
+                        }`}
+                      />
+                      {(seller.reviewCount ?? 0) > 0 ? (Number(seller.rating) || 0).toFixed(1) : '0.0'}
                     </span>
                   </div>
                   <div className="font-display font-bold text-sm text-slate-900 truncate">
-                    {seller.storeName || 'ABBASIHUB Store'}
+                    {seller.storeName || `${websiteName} Store`}
                   </div>
                   <div className="text-xs text-slate-500 truncate mb-2">
-                    {seller.city || 'Pakistan'}, {seller.country || 'Pakistan'} · {seller.totalProducts ?? 0}
+                    {[seller.city, seller.country].filter(Boolean).join(', ') || 'Global Store'} · {seller.totalProducts ?? 0}
                   </div>
                   <div className="text-xs text-slate-600 line-clamp-2">{seller.tagline}</div>
                 </div>
@@ -481,7 +487,7 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 13. About ABBASIHUB (Editable from Admin) */}
+      {/* 13. About Section (Editable from Admin) */}
       {(config.about.title || config.about.text) && (
         <section id="about" className="scroll-mt-36 bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-8 grid grid-cols-1 md:grid-cols-[1fr_280px] gap-6 items-center">
           <motion.div

@@ -564,4 +564,45 @@ describe('Abbasii Hub Shop Firestore Security Rules', () => {
     await assertFails(getDoc(doc(superDb, 'paymentCallbackLocks', 'lock_1')));
     await assertFails(setDoc(doc(superDb, 'paymentCallbackLocks', 'lock_1'), { ok: true }));
   });
+
+  it('24. Blocks pending/unapproved sellers from creating products on pending stores', async () => {
+    const pendingDb = testEnv.authenticatedContext('pendingOwner').firestore();
+    await assertFails(
+      setDoc(doc(pendingDb, 'products', 'prod_pending_block'), {
+        id: 'prod_pending_block',
+        sellerId: 'sellerPending',
+        ownerId: 'pendingOwner',
+        title: 'Unauthorized Product',
+        categoryId: 'electronics',
+        price: 1500,
+        stock: 5,
+        status: 'active',
+      }),
+    );
+  });
+
+  it('25. Allows buyer self-onboarding to pending while blocking self-approval of sellerStatus or roles', async () => {
+    const buyerDb = testEnv.authenticatedContext('buyer1').firestore();
+
+    await assertFails(
+      updateDoc(doc(buyerDb, 'users', 'buyer1'), {
+        sellerStatus: 'approved',
+        isSeller: true,
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(buyerDb, 'users', 'buyer1'), {
+        roles: ['buyer', 'seller'],
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(buyerDb, 'users', 'buyer1'), {
+        role: 'buyer',
+        isSeller: false,
+        pendingSeller: true,
+        sellerStatus: 'pending',
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+  });
 });

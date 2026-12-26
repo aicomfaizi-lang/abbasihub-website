@@ -1402,13 +1402,13 @@ export function createExpressApp(options: ServerAppOptions = {}): express.Expres
               accountStatus?: { stringValue?: unknown };
             };
           } | null;
-          const uRole = String(uDoc?.fields?.role?.stringValue || '');
           const uSellerStatus = String(uDoc?.fields?.sellerStatus?.stringValue || '');
           const uIsSeller = uDoc?.fields?.isSeller?.booleanValue === true;
           const uAccountStatus = String(uDoc?.fields?.accountStatus?.stringValue || 'active');
           isAuthorizedSeller =
             uAccountStatus !== 'blocked' &&
-            (uIsSeller || uSellerStatus === 'approved' || uRole === 'seller');
+            uSellerStatus === 'approved' &&
+            (uIsSeller || uSellerStatus === 'approved');
         }
       }
       if (!isAuthorizedAdmin && !isAuthorizedSeller) {
@@ -1946,13 +1946,43 @@ export async function startServer() {
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: !disableHmr,
+        ...(disableHmr ? { ws: false } : {}),
       },
       appType: 'spa',
     });
+    if (disableHmr) {
+      // Vite 8 still calls transport.connect() inside /@vite/client even when hmr/ws are false.
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) {
+            next();
+            return;
+          }
+          const patched = transformed.code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled via DISABLE_HMR=true */',
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("send was called before connect");',
+              'else return;',
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("invoke was called before connect");',
+              'else return;',
+            );
+          res.status(200).type('application/javascript').send(patched);
+        } catch {
+          next();
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(import.meta.dirname, 'dist');

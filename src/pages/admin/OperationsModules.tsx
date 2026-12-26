@@ -22,6 +22,7 @@ import { db } from '../../lib/firebase';
 import { cleanPlainString } from '../../lib/imageCompress';
 import { exportToCsv, formatPkr } from '../../lib/adminPermissions';
 import { getSellerWalletBalance } from '../../lib/walletBalances';
+import { TOP_30_COUNTRIES } from '../../data/worldLocations';
 import {
   Coupon,
   MarketplaceOrder,
@@ -47,7 +48,7 @@ export const ShippingManagementPanel: React.FC<{
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ zones, sellers, onRefresh, onLog, showToast }) => {
   const [name, setName] = useState('');
-  const [region, setRegion] = useState('Pakistan');
+  const [region, setRegion] = useState('Worldwide');
   const [cities, setCities] = useState('');
   const [method, setMethod] = useState('Standard Courier');
   const [flatFee, setFlatFee] = useState('250');
@@ -95,9 +96,14 @@ export const ShippingManagementPanel: React.FC<{
       </div>
 
       <form onSubmit={handleSave} className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Zone Name (e.g. Major Cities)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
-        <input value={region} onChange={(e) => setRegion(e.target.value)} placeholder="Region / Country" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
-        <input value={cities} onChange={(e) => setCities(e.target.value)} placeholder="Cities (comma separated)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
+        <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Zone Name (e.g. Global Express)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
+        <select value={region} onChange={(e) => setRegion(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white">
+          <option value="Worldwide">🌐 Worldwide (All Countries)</option>
+          {TOP_30_COUNTRIES.map((c) => (
+            <option key={c.code} value={c.name}>{c.flag} {c.name}</option>
+          ))}
+        </select>
+        <input value={cities} onChange={(e) => setCities(e.target.value)} placeholder="Cities / States (comma separated, optional)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
         <input value={method} onChange={(e) => setMethod(e.target.value)} placeholder="Shipping Method" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
         <input type="number" min={0} value={flatFee} onChange={(e) => setFlatFee(e.target.value)} placeholder="Flat Fee (PKR)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
         <input type="number" min={0} value={weightRate} onChange={(e) => setWeightRate(e.target.value)} placeholder="Rate / kg (PKR)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
@@ -242,7 +248,7 @@ export const CouponsPromotionsPanel: React.FC<{
       </div>
 
       <form onSubmit={handleSave} className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <input required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="CODE (e.g. EID15)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono uppercase" />
+        <input required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="CODE (e.g. SAVE15)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono uppercase" />
         <select value={type} onChange={(e) => setType(e.target.value as 'percentage' | 'fixed')} className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white">
           <option value="percentage">Percentage (%)</option>
           <option value="fixed">Fixed Amount (PKR)</option>

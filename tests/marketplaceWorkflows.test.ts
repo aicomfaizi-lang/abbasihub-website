@@ -291,8 +291,8 @@ describe('PHASE 5: SELLER ROLE WORKFLOWS', () => {
       sellerStatus: 'approved',
       profileRole: 'seller',
     });
-    assert.deepEqual(approvedRoles, ['seller']);
-    assert.equal(getRoleGuardRedirect('seller-dashboard', approvedRoles, true), null);
+    assert.deepEqual(approvedRoles, ['buyer', 'seller']);
+    assert.equal(getRoleGuardRedirect('seller-dashboard', approvedRoles, true, true, 'approved'), null);
     assert.equal(
       getDefaultViewForRole(resolvePrimaryRole({ isSeller: true, sellerStatus: 'approved' })),
       'seller-dashboard',
@@ -458,7 +458,7 @@ describe('PHASE 5: ADMIN & SUPER ADMIN RBAC WORKFLOWS', () => {
 });
 
 describe('DEMO MODE SYSTEM WORKFLOWS', () => {
-  it('provides 3 demo sellers, 20 demo products, and 5 reviews per demo product (100 reviews)', () => {
+  it('provides 3 demo sellers, 20 demo products, and zero fake reviews or ratings', () => {
     assert.equal(DEMO_SELLERS.length, 3);
     assert.deepEqual(
       DEMO_SELLERS.map((s) => s.storeName),
@@ -479,10 +479,14 @@ describe('DEMO MODE SYSTEM WORKFLOWS', () => {
       assert.ok(p.price > 0 && p.stock > 0);
     }
 
-    assert.equal(DEMO_REVIEWS.length, 100);
+    assert.equal(DEMO_REVIEWS.length, 0);
+    for (const s of DEMO_SELLERS) {
+      assert.equal(s.rating, 0);
+      assert.equal(s.reviewCount, 0);
+    }
     for (const p of DEMO_PRODUCTS) {
-      const revs = DEMO_REVIEWS.filter((r) => r.productId === p.id);
-      assert.equal(revs.length, 5, `Expected 5 reviews for ${p.id}, got ${revs.length}`);
+      assert.equal(p.rating, 0);
+      assert.equal(p.reviewCount, 0);
     }
 
     assert.ok(DEMO_ORDERS.length >= 1);
@@ -548,7 +552,11 @@ describe('DEMO MODE SYSTEM WORKFLOWS', () => {
     const productsOff = mergeCatalogProducts([akbarProduct, DEMO_PRODUCTS[0]], DEMO_PRODUCTS, false);
     assert.deepEqual(productsOff.map((p) => p.id), ['prod-akbar-1']);
 
-    const reviewsOff = mergeCatalogReviews([realReview, DEMO_REVIEWS[0]], DEMO_REVIEWS, false);
+    const reviewsOff = mergeCatalogReviews(
+      [realReview, { ...realReview, id: 'demo-rev-01-1', isDemo: true }],
+      DEMO_REVIEWS,
+      false,
+    );
     assert.deepEqual(reviewsOff.map((r) => r.id), ['rev-akbar-1']);
 
     const ordersOff = mergeDisplayOrders([realOrder, DEMO_ORDERS[0]], DEMO_ORDERS, [], false);
@@ -557,7 +565,7 @@ describe('DEMO MODE SYSTEM WORKFLOWS', () => {
     const sellerOrdersOff = mergeDisplaySellerOrders([], undefined, false);
     assert.equal(sellerOrdersOff.length, 0);
 
-    // Demo Mode ON -> real + demo together, without losing or duplicating real items
+    // Demo Mode ON -> real + demo together, without losing or duplicating real items, and NEVER fake reviews
     const sellersOn = mergeCatalogSellers([akbarMart], DEMO_SELLERS, true);
     assert.equal(sellersOn.length, 4);
     assert.equal(sellersOn[0].storeName, 'Akbar Mart');
@@ -566,9 +574,20 @@ describe('DEMO MODE SYSTEM WORKFLOWS', () => {
     assert.equal(productsOn.length, 21);
     assert.equal(productsOn[0].id, 'prod-akbar-1');
 
-    const reviewsOn = mergeCatalogReviews([realReview], DEMO_REVIEWS, true, DEMO_PRODUCTS[0].id);
-    assert.equal(reviewsOn.length, 5);
-    assert.equal(reviewsOn.every((r) => r.isDemo === true), true);
+    const fakeDemoReview: ProductReview = {
+      id: 'demo-rev-01-1',
+      productId: DEMO_PRODUCTS[0].id,
+      userId: 'demo-buyer-1',
+      userName: 'Fake Reviewer',
+      rating: 5,
+      comment: 'Fake!',
+      isDemo: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const reviewsOn = mergeCatalogReviews([realReview, fakeDemoReview], [fakeDemoReview], true, DEMO_PRODUCTS[0].id);
+    assert.equal(reviewsOn.length, 0);
+    const realReviewsOn = mergeCatalogReviews([realReview, fakeDemoReview], [fakeDemoReview], true, akbarProduct.id);
+    assert.deepEqual(realReviewsOn.map((r) => r.id), ['rev-akbar-1']);
 
     const ordersOn = mergeDisplayOrders([realOrder], DEMO_ORDERS, [], true);
     assert.equal(ordersOn.length, 1 + DEMO_ORDERS.length);
@@ -602,7 +621,7 @@ describe('BUYER / SELLER MODE SWITCHER WORKFLOWS', () => {
       sellerStatus: 'approved',
       profileRole: 'seller',
     });
-    assert.deepEqual(approvedSellerRoles, ['seller']);
+    assert.deepEqual(approvedSellerRoles, ['buyer', 'seller']);
 
     // Approved seller can open Seller Dashboard (/seller)
     assert.equal(

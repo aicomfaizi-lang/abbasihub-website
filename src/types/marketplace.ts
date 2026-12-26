@@ -4,7 +4,7 @@ export type { CountryCode, CurrencyCode, LanguageCode };
 export type UserRole = 'buyer' | 'pending_seller' | 'seller' | 'approved_seller' | 'admin' | 'super_admin';
 export type AccountRole = 'buyer' | 'seller' | 'super_admin';
 export type AppMode = 'buyer' | 'seller';
-export type SellerStatus = 'none' | 'pending' | 'approved';
+export type SellerStatus = 'none' | 'pending' | 'approved' | 'rejected';
 
 export type AppView =
   | 'home'
@@ -75,7 +75,9 @@ export interface UserProfile {
   isSeller?: boolean;
   sellerStatus?: SellerStatus;
   pendingSeller?: boolean;
+  sellerId?: string;
   city?: string;
+  province?: string;
   address?: string;
   postalCode?: string;
   photoURL?: string;
@@ -299,6 +301,7 @@ export interface MarketplaceOrder {
   buyerPhone: string;
   shippingAddress: string;
   city: string;
+  province?: string;
   country?: string;
   postalCode?: string;
   paymentMethod: PaymentMethod;
@@ -349,6 +352,11 @@ export interface MarketplaceOrder {
   couponCode?: string;
   discountAmount?: number;
   buyerWalletRefunded?: boolean;
+  refundedAmount?: number;
+  codReconciled?: boolean;
+  codReconciledBy?: string;
+  codReconciledAt?: string;
+  codCollectionNote?: string;
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -388,6 +396,21 @@ export interface SellerOrder {
   trackingNumber?: string;
   sellerWalletCredited?: boolean;
   sellerWalletCreditedAt?: string;
+  sellerWalletReversed?: boolean;
+  sellerWalletReversedAt?: string;
+  reversalShortfall?: number;
+  settlementStatus?:
+    | 'pending_payment'
+    | 'pending_delivery'
+    | 'pending_cod_reconciliation'
+    | 'eligible'
+    | 'credited'
+    | 'reversed'
+    | 'cancelled'
+    | 'disputed';
+  codReconciled?: boolean;
+  codReconciledBy?: string;
+  codReconciledAt?: string;
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -425,6 +448,9 @@ export interface PayoutRequest {
   status: 'pending' | 'approved' | 'paid' | 'rejected';
   paidVia?: string;
   paidAt?: string;
+  adminTid?: string;
+  proofUrl?: string;
+  processedBy?: string;
   adminNote?: string;
   createdAt: string;
   updatedAt: string;
@@ -556,6 +582,8 @@ export interface WalletTopupRequest {
   method: 'jazzcash' | 'easypaisa' | 'bank';
   tid: string;
   screenshotUrl: string;
+  remarks?: string;
+  adminNote?: string;
   status: 'pending' | 'approved' | 'rejected';
   approvedBy?: string;
   approvedAt?: string;
@@ -577,6 +605,7 @@ export interface WalletWithdrawalRequest {
   userAccountTitle: string;
   status: 'pending' | 'approved' | 'rejected';
   adminTid?: string;
+  adminNote?: string;
   approvedBy?: string;
   approvedAt?: string;
   rejectedBy?: string;
@@ -588,11 +617,25 @@ export interface ManualWalletTransaction {
   id: string;
   userId: string;
   walletType?: 'buyer' | 'seller';
-  type: 'topup' | 'withdraw' | 'order_payment' | 'refund' | 'seller_earning' | 'seller_payout';
+  type:
+    | 'topup'
+    | 'withdraw'
+    | 'order_payment'
+    | 'refund'
+    | 'seller_earning'
+    | 'seller_payout'
+    | 'seller_reversal';
   amount: number;
+  previousBalance?: number;
+  newBalance?: number;
+  orderId?: string;
+  sellerOrderId?: string;
+  relatedId?: string;
+  adminId?: string;
   method: string;
   tid?: string;
   adminTid?: string;
+  remarks?: string;
   note?: string;
   status: 'completed' | 'pending' | 'rejected';
   createdAt: string;
@@ -606,6 +649,7 @@ export interface UserAddress {
   phone: string;
   addressLine: string;
   city: string;
+  province?: string;
   country?: string;
   postalCode?: string;
   isDefault?: boolean;

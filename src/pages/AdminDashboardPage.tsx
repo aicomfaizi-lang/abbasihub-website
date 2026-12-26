@@ -3,7 +3,6 @@ import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
-  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -14,6 +13,7 @@ import {
   runTransaction,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   Activity,
@@ -59,9 +59,12 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
+import { BrandLogoMark } from '../components/BrandLogoMark';
+import { WebsiteNameSettingsCard } from './admin/WebsiteNameSettingsCard';
 import { LANGUAGES, LanguageCode } from '../data/localization';
 import { auth, db } from '../lib/firebase';
 import { uploadSiteLogo } from '../lib/logoUpload';
+import { formatPhoneForDisplay } from '../lib/phoneValidation';
 import {
   callAdminModerateProduct,
   callAdminProcessPayout,
@@ -83,6 +86,10 @@ import {
   hasMenuAccess,
   logAdminActivity,
 } from '../lib/adminPermissions';
+import {
+  buildWalletLedgerEntry,
+  canTransitionPayoutStatus,
+} from '../lib/financialLedger';
 import {
   isDemoProductRecord,
   isDemoSellerRecord,
@@ -129,6 +136,7 @@ import {
 } from './admin/SuperAdminPanels';
 import { SponsoredCampaignsPanel } from './admin/SponsoredCampaignsPanel';
 import { PaymentSettingsPanel } from './admin/PaymentSettingsPanel';
+import { PaymentMethodsControlPanel } from './admin/PaymentMethodsControlPanel';
 import { AdminDashboardOverview } from './admin/AdminDashboardOverview';
 import {
   CategoriesAttributesPanel,
@@ -286,7 +294,7 @@ export const AdminDashboardPage: React.FC = () => {
     demoOrders,
     demoSellerOrders,
   } = useMarketplace();
-  const { config, updateConfig } = useSiteConfig();
+  const { config, websiteName, websiteTagline, saveWebsiteBranding, updateConfig } = useSiteConfig();
 
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPass, setLoginPass] = useState('');
@@ -347,8 +355,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [defaultDeliveryCharge, setDefaultDeliveryCharge] = useState<number>(250);
   const [freeShippingThreshold, setFreeShippingThreshold] = useState<number>(10000);
   const [generalSettings, setGeneralSettings] = useState<GeneralSettingsConfig>({
-    siteName: config.header.logoText || 'ABBASIHUB',
-    tagline: 'Multi-Vendor Marketplace',
+    siteName: websiteName,
+    tagline: websiteTagline || 'Multi-Vendor Marketplace',
     logoUrl: config.header.logoImage || '',
     faviconUrl: config.header.logoImage || '',
     defaultCurrency: 'PKR',
@@ -1086,7 +1094,7 @@ export const AdminDashboardPage: React.FC = () => {
         id: `sr-${r.id}`,
         menuId: 'seller-requests',
         title: `New Seller Request: ${r.store?.storeName || r.verification?.fullName || 'New Store'}`,
-        subtitle: `${r.email || 'No email'} · ${r.store?.city || 'Pakistan'}`,
+        subtitle: `${r.email || 'No email'} · ${[r.store?.city, r.store?.country].filter(Boolean).join(', ') || 'Global Seller'}`,
         timestamp: toTimestampMs(r.createdAt),
         unseen: !seenMap.get('seller-requests')?.has(r.id),
       });
@@ -1239,21 +1247,33 @@ export const AdminDashboardPage: React.FC = () => {
           adminNote,
           updatedAt: now,
         });
-        const sellerId = `seller-${req.uid.slice(0, 12)}`;
+        const uRef = doc(db, 'users', req.uid);
+        const [uSnap, ownedStoresSnap] = await Promise.all([
+          getDoc(uRef).catch(() => null),
+          getDocs(query(collection(db, 'sellers'), where('ownerId', '==', req.uid), limit(5))).catch(() => null),
+        ]);
+        const ownedStores = ownedStoresSnap
+          ? ownedStoresSnap.docs.map((d) => d.data() as SellerStore)
+          : [];
+        const existingApprovedStore = ownedStores.find((s) => s.status === 'approved');
+        const userDocData = uSnap && uSnap.exists() ? (uSnap.data() as { sellerId?: string; sellerWalletBalance?: number; sellerHeldBalance?: number }) : null;
+        const sellerId =
+          existingApprovedStore?.sellerId ||
+          ownedStores[0]?.sellerId ||
+          userDocData?.sellerId ||
+          `seller-${req.uid.slice(0, 12)}`;
+
         if (status === 'approved') {
-          // Grant dual role ['buyer', 'seller'] while keeping existing buyerWalletBalance completely untouched
-          const uRef = doc(db, 'users', req.uid);
-          const uSnap = await getDoc(uRef).catch(() => null);
-          const existingSellerBal =
-            uSnap && uSnap.exists() ? Number((uSnap.data() as { sellerWalletBalance?: number }).sellerWalletBalance) : NaN;
-          const existingSellerHeld =
-            uSnap && uSnap.exists() ? Number((uSnap.data() as { sellerHeldBalance?: number }).sellerHeldBalance) : NaN;
+          // Grant dual profile ['buyer', 'seller'] while keeping existing buyerWalletBalance & legacy sellerId intact
+          const existingSellerBal = userDocData ? Number(userDocData.sellerWalletBalance) : NaN;
+          const existingSellerHeld = userDocData ? Number(userDocData.sellerHeldBalance) : NaN;
           await updateDoc(uRef, {
             role: 'seller',
-            roles: deleteField(),
+            roles: ['buyer', 'seller'],
             isSeller: true,
             sellerStatus: 'approved',
             pendingSeller: false,
+            sellerId,
             ...(Number.isFinite(existingSellerBal) ? {} : { sellerWalletBalance: 0 }),
             ...(Number.isFinite(existingSellerHeld) ? {} : { sellerHeldBalance: 0 }),
             updatedAt: now,
@@ -1265,13 +1285,13 @@ export const AdminDashboardPage: React.FC = () => {
               ownerId: req.uid,
               storeName: req.store?.storeName || 'Store',
               slug: req.store?.slug || sellerId,
-              tagline: req.store?.tagline || 'Independent Seller on ABBASIHUB',
-              description: req.store?.description || 'Quality products delivered nationwide.',
-              city: req.store?.city || req.verification?.city || 'Islamabad',
+              tagline: req.store?.tagline || `Independent Seller on ${websiteName}`,
+              description: req.store?.description || 'Quality products delivered worldwide.',
+              city: req.store?.city || req.verification?.city || '',
               ...((req.store?.province || req.verification?.province)
                 ? { province: req.store?.province || req.verification?.province }
                 : {}),
-              country: req.store?.country || req.verification?.country || 'Pakistan',
+              country: req.store?.country || req.verification?.country || '',
               logoColor: 'bg-[#0B5ED7]',
               bannerStyle: 'from-[#0A3A82] via-[#0B5ED7] to-[#3B82F6]',
               status: 'approved',
@@ -1284,11 +1304,12 @@ export const AdminDashboardPage: React.FC = () => {
             { merge: true },
           ).catch(() => {});
         } else {
-          await updateDoc(doc(db, 'users', req.uid), {
+          // Rejected applicant keeps full Buyer functionality + explicit 'rejected' sellerStatus
+          await updateDoc(uRef, {
             role: 'buyer',
-            roles: deleteField(),
+            roles: ['buyer'],
             isSeller: false,
-            sellerStatus: 'none',
+            sellerStatus: 'rejected',
             pendingSeller: false,
             updatedAt: now,
           }).catch(() => {});
@@ -1312,7 +1333,7 @@ export const AdminDashboardPage: React.FC = () => {
           title: status === 'approved' ? 'Seller Application Approved' : 'Seller Application Rejected',
           message:
             status === 'approved'
-              ? `Congratulations! Your store "${req.store?.storeName}" is now approved on ABBASIHUB.`
+              ? `Congratulations! Your store "${req.store?.storeName}" is now approved on ${websiteName}.`
               : `Your store "${req.store?.storeName}" application was rejected.${adminNote ? ` Reason: ${adminNote}` : ''}`,
           deliveryChannel: 'in_app',
         });
@@ -1403,10 +1424,15 @@ export const AdminDashboardPage: React.FC = () => {
       if (seller.ownerId) {
         await updateDoc(doc(db, 'users', seller.ownerId), {
           role: isApprovedSellerAction ? 'seller' : 'buyer',
-          roles: deleteField(),
+          roles: isApprovedSellerAction ? ['buyer', 'seller'] : ['buyer'],
           isSeller: isApprovedSellerAction,
-          sellerStatus: isApprovedSellerAction ? 'approved' : 'none',
+          sellerStatus: isApprovedSellerAction
+            ? 'approved'
+            : action === 'rejected'
+              ? 'rejected'
+              : 'none',
           pendingSeller: false,
+          ...(isApprovedSellerAction ? { sellerId: seller.sellerId } : {}),
           updatedAt: now,
         }).catch(() => {});
       }
@@ -1605,8 +1631,8 @@ export const AdminDashboardPage: React.FC = () => {
       );
       setGeneralSettings(payload);
       setCommissionRate(Number(next.defaultCommissionRate) || 10);
-      if (next.siteName) {
-        updateConfig((p) => ({ ...p, header: { ...p.header, logoText: next.siteName } }));
+      if (next.siteName !== undefined) {
+        await saveWebsiteBranding(next.siteName, next.tagline || '', firebaseUser?.email || '');
       }
       void recordLog(
         'general_settings_saved',
@@ -1699,8 +1725,8 @@ export const AdminDashboardPage: React.FC = () => {
           'settings',
           'websiteSettings',
           next
-            ? 'AbbasiHub Fulfilled (FBA) ENABLED'
-            : 'AbbasiHub Fulfilled (FBA) LOCKED (FBM only)',
+            ? `${websiteName} Fulfilled (FBA) ENABLED`
+            : `${websiteName} Fulfilled (FBA) LOCKED (FBM only)`,
         );
       } finally {
         setTogglingFba(false);
@@ -1713,6 +1739,7 @@ export const AdminDashboardPage: React.FC = () => {
     po: PayoutRequest,
     status: PayoutRequest['status'],
     paidVia?: string,
+    meta?: { adminTid?: string; proofUrl?: string; adminNote?: string },
   ) => {
     const now = new Date().toISOString();
     const resolvedPaidVia =
@@ -1722,10 +1749,17 @@ export const AdminDashboardPage: React.FC = () => {
         : po.payoutMethod === 'bank'
           ? 'Bank Transfer'
           : 'JazzCash');
+    const cleanAdminTid = meta?.adminTid?.trim().slice(0, 128) || '';
+    const cleanProofUrl = meta?.proofUrl?.trim() || '';
+    const cleanAdminNote = meta?.adminNote?.trim().slice(0, 400) || '';
     const updatePayload: Record<string, unknown> = {
       status,
       updatedAt: now,
+      processedBy: firebaseUser?.email || firebaseUser?.uid || 'admin',
       ...(status === 'paid' ? { paidVia: resolvedPaidVia, paidAt: now } : {}),
+      ...(cleanAdminTid ? { adminTid: cleanAdminTid } : {}),
+      ...(cleanProofUrl ? { proofUrl: cleanProofUrl } : {}),
+      ...(cleanAdminNote ? { adminNote: cleanAdminNote } : {}),
     };
     try {
       if (USE_CLOUD_FUNCTIONS && (status === 'approved' || status === 'paid' || status === 'rejected')) {
@@ -1733,6 +1767,9 @@ export const AdminDashboardPage: React.FC = () => {
           payoutId: po.id,
           status,
           ...(status === 'paid' ? { paidVia: resolvedPaidVia } : {}),
+          ...(cleanAdminTid ? { adminTid: cleanAdminTid } : {}),
+          ...(cleanProofUrl ? { proofUrl: cleanProofUrl } : {}),
+          ...(cleanAdminNote ? { adminNote: cleanAdminNote } : {}),
         });
       } else {
         const poRef = doc(db, 'payoutRequests', po.id);
@@ -1742,44 +1779,58 @@ export const AdminDashboardPage: React.FC = () => {
           const snap = await tx.get(poRef);
           if (!snap.exists()) throw new Error('Payout request not found.');
           const latest = snap.data() as PayoutRequest;
+          if (!canTransitionPayoutStatus(latest.status, status)) {
+            throw new Error(`Cannot change payout from "${latest.status}" to "${status}".`);
+          }
           const amt = Number(latest.amount) || 0;
 
           tx.update(poRef, updatePayload);
 
           // Settle ONLY Seller Wallet / Seller Held Balance — NEVER touch buyerWalletBalance
-          if (sellerUserRef && amt > 0 && latest.status !== status) {
+          if (sellerUserRef && amt > 0) {
             if (status === 'paid') {
               const uSnap = await tx.get(sellerUserRef);
               const curHeld = uSnap.exists()
                 ? Math.max(0, Number((uSnap.data() as { sellerHeldBalance?: number }).sellerHeldBalance) || 0)
                 : 0;
+              const nextHeld = Math.max(0, Math.round((curHeld - amt) * 100) / 100);
               tx.update(sellerUserRef, {
-                sellerHeldBalance: Math.max(0, curHeld - amt),
+                sellerHeldBalance: nextHeld,
                 updatedAt: now,
               });
-              tx.set(doc(db, 'wallet_transactions', `WTX-PAYOUT-${po.id}`), {
-                id: `WTX-PAYOUT-${po.id}`,
-                userId: po.ownerId,
-                walletType: 'seller',
-                type: 'seller_payout',
-                amount: amt,
-                method: po.payoutMethod || 'jazzcash',
-                note: `Seller payout paid via ${resolvedPaidVia}`,
-                status: 'completed',
-                createdAt: now,
-              });
+              tx.set(
+                doc(db, 'wallet_transactions', `WTX-PAYOUT-${po.id}`),
+                buildWalletLedgerEntry({
+                  id: `WTX-PAYOUT-${po.id}`,
+                  userId: po.ownerId,
+                  walletType: 'seller',
+                  type: 'seller_payout',
+                  amount: amt,
+                  previousBalance: curHeld,
+                  newBalance: nextHeld,
+                  relatedId: po.id,
+                  adminId: firebaseUser?.email || firebaseUser?.uid || 'admin',
+                  method: po.payoutMethod || 'jazzcash',
+                  ...(cleanAdminTid ? { adminTid: cleanAdminTid } : {}),
+                  note: cleanAdminNote || `Seller payout paid via ${resolvedPaidVia}`,
+                  status: 'completed',
+                  createdAt: now,
+                }),
+              );
             } else if (status === 'rejected' && (latest.status === 'pending' || latest.status === 'approved')) {
               const uSnap = await tx.get(sellerUserRef);
               const curHeld = uSnap.exists()
                 ? Math.max(0, Number((uSnap.data() as { sellerHeldBalance?: number }).sellerHeldBalance) || 0)
                 : 0;
-              if (curHeld >= amt) {
-                tx.update(sellerUserRef, {
-                  sellerWalletBalance: increment(amt),
-                  sellerHeldBalance: Math.max(0, curHeld - amt),
-                  updatedAt: now,
-                });
-              }
+              const curSellerBal = uSnap.exists()
+                ? Math.max(0, Number((uSnap.data() as { sellerWalletBalance?: number }).sellerWalletBalance) || 0)
+                : 0;
+              const releaseAmt = Math.min(curHeld, amt);
+              tx.update(sellerUserRef, {
+                sellerWalletBalance: Math.round((curSellerBal + amt) * 100) / 100,
+                sellerHeldBalance: Math.max(0, Math.round((curHeld - releaseAmt) * 100) / 100),
+                updatedAt: now,
+              });
             }
           }
         });
@@ -1788,7 +1839,7 @@ export const AdminDashboardPage: React.FC = () => {
           'commission-payout',
           'payout',
           po.id,
-          `Updated payout ${po.id} -> ${status}${status === 'paid' ? ` via ${resolvedPaidVia}` : ''}`,
+          `Updated payout ${po.id} -> ${status}${status === 'paid' ? ` via ${resolvedPaidVia}` : ''}${cleanAdminTid ? ` (Ref: ${cleanAdminTid})` : ''}`,
         );
       }
       setPayouts((prev) =>
@@ -1799,6 +1850,9 @@ export const AdminDashboardPage: React.FC = () => {
                 status,
                 updatedAt: now,
                 ...(status === 'paid' ? { paidVia: resolvedPaidVia, paidAt: now } : {}),
+                ...(cleanAdminTid ? { adminTid: cleanAdminTid } : {}),
+                ...(cleanProofUrl ? { proofUrl: cleanProofUrl } : {}),
+                ...(cleanAdminNote ? { adminNote: cleanAdminNote } : {}),
               }
             : p,
         ),
@@ -1911,18 +1965,15 @@ export const AdminDashboardPage: React.FC = () => {
       <div className="min-h-screen bg-[#0B1F3A] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-2xl p-8 space-y-5">
           <div className="text-center space-y-2">
-            {config.header.logoImage ? (
-              <img
-                src={config.header.logoImage}
-                alt={config.header.logoText || 'ABBASIHUB'}
-                className="w-14 h-14 rounded-2xl object-cover border border-slate-200 mx-auto shadow-xs"
+            <div className="flex justify-center">
+              <BrandLogoMark
+                className="w-14 h-14 rounded-2xl border border-slate-200"
+                textClassName="text-2xl font-display font-extrabold"
               />
-            ) : (
-              <div className="w-12 h-12 rounded-xl bg-slate-900 text-white flex items-center justify-center mx-auto">
-                <Lock className="w-5 h-5" />
-              </div>
-            )}
-            <h1 className="font-display font-extrabold text-xl text-slate-900">Admin Login</h1>
+            </div>
+            <h1 className="font-display font-extrabold text-xl text-slate-900">
+              {websiteName} Admin Login
+            </h1>
             <p className="text-xs text-slate-500">
               Sign in with faiziabbas51214@gmail.com and password to access the Admin Panel.
             </p>
@@ -2110,20 +2161,13 @@ export const AdminDashboardPage: React.FC = () => {
             >
               <Menu className="w-5 h-5" />
             </button>
-            {config.header.logoImage ? (
-              <img
-                src={config.header.logoImage}
-                alt={config.header.logoText || 'ABBASIHUB'}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-white/20 bg-white shrink-0"
-              />
-            ) : (
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#0B5ED7] flex items-center justify-center shrink-0">
-                <ShoppingBag className="w-4 h-4" />
-              </div>
-            )}
+            <BrandLogoMark
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-white/20"
+              textClassName="text-sm sm:text-base font-display font-extrabold"
+            />
             <div className="min-w-0 flex items-center gap-1.5 sm:gap-2">
               <span className="font-display font-extrabold text-sm sm:text-base truncate">
-                {config.header.logoText || 'ABBASIHUB'}
+                {websiteName}
               </span>
               <span className="shrink-0 whitespace-nowrap px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-400 text-[#0B1F3A] text-[9px] sm:text-[10px] font-black uppercase tracking-wider">
                 SUPER ADMIN
@@ -2906,6 +2950,18 @@ export const AdminDashboardPage: React.FC = () => {
                 Toggle Demo Mode, manage website logo, homepage sliders, and static pages.
               </p>
             </div>
+            <WebsiteNameSettingsCard
+              isAdmin={isSuperAdmin}
+              adminEmail={firebaseUser.email || ''}
+              onLog={(action, targetType, targetId, details) =>
+                recordLog(action, 'website', targetType, targetId, details)
+              }
+              onSyncedGeneralSettings={(siteName, tagline) =>
+                setGeneralSettings((prev) => ({ ...prev, siteName, tagline }))
+              }
+              showToast={showToast}
+            />
+
             <WebsiteControlsCard
               demoMode={demoMode}
               togglingDemoMode={togglingDemoMode}
@@ -2925,17 +2981,10 @@ export const AdminDashboardPage: React.FC = () => {
 
               <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                 <div className="w-20 h-20 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-                  {config.header.logoImage ? (
-                    <img
-                      src={config.header.logoImage}
-                      alt="Site Logo Preview"
-                      className="w-full h-full object-contain p-1"
-                    />
-                  ) : (
-                    <div className="w-12 h-12 rounded-xl bg-[#0B5ED7] text-white flex items-center justify-center">
-                      <ShoppingBag className="w-6 h-6" />
-                    </div>
-                  )}
+                  <BrandLogoMark
+                    className="w-16 h-16 rounded-xl"
+                    textClassName="text-2xl font-display font-extrabold"
+                  />
                 </div>
 
                 <div className="flex-1 min-w-0 space-y-2.5">
@@ -2986,19 +3035,15 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
             </div>
 
+            <PaymentMethodsControlPanel
+              onLog={(action, targetType, targetId, details) =>
+                recordLog(action, 'website', targetType, targetId, details)
+              }
+            />
+
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-              <h2 className="font-display font-bold text-base">Quick Website Settings</h2>
+              <h2 className="font-display font-bold text-base">Theme Colors</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Logo Text</label>
-                  <input
-                    value={config.header.logoText}
-                    onChange={(e) =>
-                      updateConfig((p) => ({ ...p, header: { ...p.header, logoText: e.target.value } }))
-                    }
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200"
-                  />
-                </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Main Theme Color</label>
                   <input
@@ -3139,14 +3184,14 @@ export const AdminDashboardPage: React.FC = () => {
                 {(selectedReq.store?.province || selectedReq.verification?.province) && (
                   <div><strong>Province / State:</strong> {selectedReq.store?.province || selectedReq.verification?.province}</div>
                 )}
-                <div><strong>Country:</strong> {selectedReq.store?.country || selectedReq.verification?.country || 'Pakistan'}</div>
+                <div><strong>Country:</strong> {selectedReq.store?.country || selectedReq.verification?.country || '—'}</div>
                 <div><strong>Description:</strong> {selectedReq.store?.description}</div>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-50 space-y-1.5">
                 <div className="font-bold text-slate-900 uppercase text-[11px]">Verification Details</div>
                 <div><strong>Full Name:</strong> {selectedReq.verification?.fullName}</div>
-                <div><strong>Phone:</strong> {selectedReq.verification?.phone}</div>
-                <div><strong>CNIC:</strong> {selectedReq.verification?.cnicNumber || '—'}</div>
+                <div><strong>Phone:</strong> <span dir="ltr">{formatPhoneForDisplay(selectedReq.verification?.phone) || '—'}</span></div>
+                <div><strong>ID / CNIC / Passport:</strong> {selectedReq.verification?.cnicNumber || '—'}</div>
                 <div><strong>Address:</strong> {selectedReq.verification?.businessAddress}</div>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-50 space-y-1.5 sm:col-span-2">
@@ -3155,31 +3200,31 @@ export const AdminDashboardPage: React.FC = () => {
                   <div><strong>Bank:</strong> {selectedReq.payout?.bankName || '—'}</div>
                   <div><strong>Title:</strong> {selectedReq.payout?.accountTitle || '—'}</div>
                   <div><strong>IBAN/Account:</strong> {selectedReq.payout?.ibanOrAccount || '—'}</div>
-                  <div><strong>JazzCash / Easypaisa:</strong> {selectedReq.payout?.jazzCashEasypaisa || '—'}</div>
+                  <div><strong>Mobile Wallet / PayPal:</strong> {selectedReq.payout?.jazzCashEasypaisa || '—'}</div>
                 </div>
               </div>
             </div>
 
-            {/* CNIC Image Buttons */}
+            {/* Government ID / Passport / CNIC Image Buttons */}
             <div className="flex flex-wrap gap-2">
               {selectedReq.verification?.cnicFrontUrl && (
                 <button
                   onClick={() =>
-                    setCnicPreview({ label: 'CNIC Front', url: selectedReq.verification.cnicFrontUrl! })
+                    setCnicPreview({ label: 'ID / CNIC Front', url: selectedReq.verification.cnicFrontUrl! })
                   }
                   className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-[#0B5ED7] hover:bg-blue-50 cursor-pointer inline-flex items-center gap-1.5"
                 >
-                  <Eye className="w-3.5 h-3.5" /> View CNIC Front
+                  <Eye className="w-3.5 h-3.5" /> View ID Front
                 </button>
               )}
               {selectedReq.verification?.cnicBackUrl && (
                 <button
                   onClick={() =>
-                    setCnicPreview({ label: 'CNIC Back', url: selectedReq.verification.cnicBackUrl! })
+                    setCnicPreview({ label: 'ID / CNIC Back', url: selectedReq.verification.cnicBackUrl! })
                   }
                   className="h-9 px-3 rounded-lg border border-slate-200 text-xs font-semibold text-[#0B5ED7] hover:bg-blue-50 cursor-pointer inline-flex items-center gap-1.5"
                 >
-                  <Eye className="w-3.5 h-3.5" /> View CNIC Back
+                  <Eye className="w-3.5 h-3.5" /> View ID Back
                 </button>
               )}
             </div>
@@ -3192,7 +3237,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <input
                   value={infoRequestNote}
                   onChange={(e) => setInfoRequestNote(e.target.value)}
-                  placeholder="e.g. Please upload a clearer photo of your bank check or CNIC back."
+                  placeholder="e.g. Please upload a clearer photo of your bank document or government ID / passport."
                   className="flex-1 h-9 px-3 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
                 />
                 <button
@@ -3218,7 +3263,7 @@ export const AdminDashboardPage: React.FC = () => {
                 rows={2}
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="e.g. CNIC photo is blurry, please resubmit clearer documents."
+                placeholder="e.g. Verification ID photo is blurry, please resubmit clearer documents."
                 className="w-full p-2.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-red-500"
               />
             </div>

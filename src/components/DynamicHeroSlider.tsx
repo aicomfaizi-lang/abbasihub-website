@@ -57,7 +57,7 @@ function handleBannerLink(
 
 export const DynamicHeroSlider: React.FC = () => {
   const { navigate, mySellerStore, t } = useMarketplace();
-  const { config, bannerSettings } = useSiteConfig();
+  const { config, websiteName, bannerSettings } = useSiteConfig();
   const heroOverlayBg = useMemo(
     () => buildBannerOverlayBackground(bannerSettings.hero, 'to-right'),
     [bannerSettings.hero],
@@ -148,21 +148,21 @@ export const DynamicHeroSlider: React.FC = () => {
       {
         id: 'fallback-hero',
         desktopImageUrl: config.hero.bannerImage || HERO_BANNER_IMAGE,
-        mainHeading: config.hero.title.includes('ABBASIHUB')
-          ? config.hero.title.replace('ABBASIHUB', '').trim()
+        mainHeading: config.hero.title.includes(websiteName)
+          ? config.hero.title.replace(websiteName, '').trim()
           : config.hero.title,
-        highlightedText: config.hero.title.includes('ABBASIHUB') ? 'ABBASIHUB' : '',
+        highlightedText: config.hero.title.includes(websiteName) ? websiteName : '',
         description: config.hero.subtitle || t.heroSubtitle,
         primaryBtnText: config.hero.buttonText || t.startShopping,
         primaryBtnLink: config.hero.buttonLink || '#shop',
         secondaryBtnText: t.exploreDeals,
         secondaryBtnLink: '#deals',
-        altText: config.hero.title || 'ABBASIHUB marketplace banner',
+        altText: config.hero.title || `${websiteName} marketplace banner`,
         enabled: true,
         order: 0,
       },
     ];
-  }, [config.hero, sliderConfig, t.exploreDeals, t.heroSubtitle, t.startShopping]);
+  }, [config.hero, sliderConfig, t.exploreDeals, t.heroSubtitle, t.startShopping, websiteName]);
 
   const intervalMs = sliderConfig?.autoSlideIntervalMs || 5000;
   const speedMs = prefersReducedMotion ? 0 : sliderConfig?.transitionSpeedMs || 650;
@@ -309,7 +309,7 @@ export const DynamicHeroSlider: React.FC = () => {
               {desktopSrc && !failedImages[desktopSrc] && (
                 <img
                   src={desktopSrc}
-                  alt={slide.altText || slide.mainHeading || `ABBASIHUB banner ${idx + 1}`}
+                  alt={slide.altText || slide.mainHeading || `${websiteName} banner ${idx + 1}`}
                   loading={idx <= 1 ? 'eager' : 'lazy'}
                   decoding={idx === 0 ? 'sync' : 'async'}
                   onError={() => setFailedImages((prev) => ({ ...prev, [desktopSrc]: true }))}

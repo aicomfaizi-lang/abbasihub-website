@@ -69,25 +69,13 @@ export function mergeCatalogProducts(
 
 export function mergeCatalogReviews(
   realReviews: ProductReview[],
-  demoReviews: ProductReview[] = DEMO_REVIEWS,
-  demoMode = false,
+  _demoReviews: ProductReview[] = DEMO_REVIEWS,
+  _demoMode = false,
   productId?: string,
 ): ProductReview[] {
-  const realOnly = realReviews.filter(
-    (r) => !isDemoReviewRecord(r) && (!productId || r.productId === productId),
-  );
-  if (!demoMode) {
-    return [...realOnly].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  }
-
-  const existingIds = new Set(realOnly.map((r) => r.id));
-  const demoFiltered = (demoReviews.length > 0 ? demoReviews : DEMO_REVIEWS)
-    .filter((r) => (!productId || r.productId === productId) && !existingIds.has(r.id))
-    .map((r) => ({ ...r, isDemo: true }));
-
-  return [...realOnly, ...demoFiltered].sort((a, b) =>
-    (b.createdAt || '').localeCompare(a.createdAt || ''),
-  );
+  return realReviews
+    .filter((r) => !isDemoReviewRecord(r) && (!productId || r.productId === productId))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
 
 export function mergeDisplayOrders(

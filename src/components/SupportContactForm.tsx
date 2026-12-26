@@ -16,7 +16,7 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
   compact = false,
 }) => {
   const { userProfile, showToast } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { config, websiteName } = useSiteConfig();
   const isDark = variant === 'dark';
 
   const supportEmail = resolveSupportEmail(config.footer.email);
@@ -132,7 +132,7 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
             className={`w-5 h-5 shrink-0 mt-0.5 ${isDark ? 'text-emerald-300' : 'text-emerald-600'}`}
           />
           <div className="space-y-1 text-sm">
-            <div className="font-semibold">Message sent to ABBASIHUB Support</div>
+            <div className="font-semibold">Message sent to {websiteName} Support</div>
             <p className={isDark ? 'text-xs text-emerald-100/90' : 'text-xs text-emerald-800'}>
               Your inquiry has been delivered to{' '}
               <a href={`mailto:${supportEmail}`} className="underline font-medium">
@@ -254,7 +254,7 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-2 pl-6">
             <a
-              href={`mailto:${supportEmail}?subject=${encodeURIComponent(subject || 'ABBASIHUB Support Request')}`}
+              href={`mailto:${supportEmail}?subject=${encodeURIComponent(subject || `${websiteName} Support Request`)}`}
               className={`inline-flex items-center gap-1 underline font-semibold ${
                 isDark ? 'text-white' : 'text-[#0B5ED7]'
               }`}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, ShoppingCart, Star, X } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { discountPercent, formatPrice } from '../data/catalog';
 import { ProductVisual } from './VisualAssets';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -9,6 +10,7 @@ import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
 
 export const QuickViewModal: React.FC = () => {
   const { quickViewProduct, sellers, setQuickViewProduct, currency, addToCart, navigate, t, fbaEnabled } = useMarketplace();
+  const { websiteName } = useSiteConfig();
   const [selectedVariant, setSelectedVariant] = useState<string>('');
 
   useEffect(() => {
@@ -19,7 +21,7 @@ export const QuickViewModal: React.FC = () => {
 
   const activeVariant = selectedVariant || quickViewProduct.variants?.[0] || '';
   const disc = discountPercent(quickViewProduct.price, quickViewProduct.previousPrice);
-  const fulfillmentBadge = getFulfillmentBadgeMeta(quickViewProduct.fulfillmentMode, fbaEnabled);
+  const fulfillmentBadge = getFulfillmentBadgeMeta(quickViewProduct.fulfillmentMode, fbaEnabled, websiteName);
 
   return (
     <div
@@ -51,7 +53,7 @@ export const QuickViewModal: React.FC = () => {
 
         <div className="p-6 flex flex-col">
           <div className="text-xs font-medium text-[#0B5ED7] mb-1 flex items-center gap-1 flex-wrap">
-            <span>{quickViewProduct.categoryName || 'Products'} · {quickViewProduct.sellerName || 'ABBASIHUB Store'}</span>
+            <span>{quickViewProduct.categoryName || 'Products'} · {quickViewProduct.sellerName || `${websiteName} Store`}</span>
             {sellers.find((s) => s.sellerId === quickViewProduct.sellerId)?.status === 'approved' && (
               <VerifiedBadge size="sm" />
             )}

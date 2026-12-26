@@ -25,16 +25,25 @@ import { useMarketplace } from '../../context/MarketplaceContext';
 import { formatAppString } from '../../i18n/appTranslations';
 import { formatAdminDualAmount } from '../../lib/currency';
 import { exportToCsv, formatPkr } from '../../lib/adminPermissions';
+import { formatPhoneForDisplay } from '../../lib/phoneValidation';
 import {
   getEffectivePaymentStatus,
   getManualMethodLabel,
   getOrderPaymentStatusBadge,
 } from '../../lib/manualPayments';
-import { getBuyerWalletBalance } from '../../lib/walletBalances';
+import { getBuyerWalletBalance, getBuyerHeldBalance, getSellerWalletBalance } from '../../lib/walletBalances';
+import {
+  buildWalletLedgerEntry,
+  computeSellerEarningReversal,
+  findDuplicatePaymentReferences,
+  normalizePaymentReferenceKey,
+  validateRefundCalculation,
+} from '../../lib/financialLedger';
 import { isDemoOrderRecord } from '../../data/demoCatalog';
 import {
   callAdminApproveWalletTopUp,
   callAdminProcessRefund,
+  callAdminReconcileCodOrder,
   callAdminUpdateOrderStatus,
   callAdminVerifyOrderPayment,
   USE_CLOUD_FUNCTIONS,
@@ -75,6 +84,19 @@ export const OrdersManagementPanel: React.FC<{
   const [selected, setSelected] = useState<MarketplaceOrder | null>(null);
   const [previewImg, setPreviewImg] = useState<{ title: string; url: string } | null>(null);
   const [processingPaymentId, setProcessingPaymentId] = useState<string | null>(null);
+
+  const duplicateOrderTidKeys = useMemo(
+    () =>
+      findDuplicatePaymentReferences(
+        orders.map((o) => ({
+          id: o.id,
+          method: o.paymentMethod,
+          tid: o.tid || o.paymentTid,
+          status: o.paymentStatus,
+        })),
+      ),
+    [orders],
+  );
 
   const pendingPaymentOrders = useMemo(
     () =>
@@ -185,12 +207,48 @@ export const OrdersManagementPanel: React.FC<{
       }
 
       if (decision === 'approve') {
-        await updateDoc(doc(db, 'orders', order.id), {
-          paymentStatus: 'paid',
-          paymentApprovedByAdmin: true,
-          paymentApprovedBy: adminEmail,
-          paymentApprovedAt: now,
-          updatedAt: now,
+        const orderRef = doc(db, 'orders', order.id);
+        await runTransaction(db, async (tx) => {
+          const oSnap = await tx.get(orderRef);
+          if (!oSnap.exists()) throw new Error('Order not found.');
+          const latest = oSnap.data() as MarketplaceOrder;
+          if (latest.paymentStatus === 'paid' || latest.paymentStatus === 'refunded') {
+            throw new Error(`Order payment is already ${latest.paymentStatus}.`);
+          }
+          tx.update(orderRef, {
+            paymentStatus: 'paid',
+            paymentApprovedByAdmin: true,
+            paymentApprovedBy: adminEmail,
+            paymentApprovedAt: now,
+            updatedAt: now,
+          });
+          tx.set(
+            doc(db, 'paymentTransactions', `PTX-${order.id}`),
+            {
+              id: `PTX-${order.id}`,
+              orderId: order.id,
+              buyerId: latest.buyerId,
+              paymentMethod: latest.paymentMethod,
+              provider: latest.paymentMethod,
+              amountPKR: Math.round(Number(latest.grandTotal) || 0),
+              currency: 'PKR',
+              status: 'paid',
+              ...(latest.tid || latest.paymentTid
+                ? { gatewayReference: latest.tid || latest.paymentTid }
+                : {}),
+              verifiedBy: adminEmail,
+              updatedAt: now,
+            },
+            { merge: true },
+          );
+          for (const so of sellerOrders.filter((s) => s.orderId === order.id)) {
+            tx.update(doc(db, 'sellerOrders', so.id), {
+              paymentStatus: 'paid',
+              settlementStatus:
+                so.fulfillmentStatus === 'delivered' ? 'eligible' : 'pending_delivery',
+              updatedAt: now,
+            });
+          }
         });
         await onLog(
           'order_payment_approved',
@@ -239,11 +297,40 @@ export const OrdersManagementPanel: React.FC<{
         );
         showToast(formatAppString(ap.approveOrderPaymentToast, { orderId: order.id }), 'success');
       } else {
-        await updateDoc(doc(db, 'orders', order.id), {
-          paymentStatus: 'payment_rejected',
-          paymentRejectedBy: adminEmail,
-          paymentRejectedAt: now,
-          updatedAt: now,
+        const orderRef = doc(db, 'orders', order.id);
+        await runTransaction(db, async (tx) => {
+          const oSnap = await tx.get(orderRef);
+          if (!oSnap.exists()) throw new Error('Order not found.');
+          const latest = oSnap.data() as MarketplaceOrder;
+          if (latest.paymentStatus === 'paid' || latest.paymentStatus === 'refunded') {
+            throw new Error(`Cannot reject an order that is already ${latest.paymentStatus}.`);
+          }
+          tx.update(orderRef, {
+            paymentStatus: 'payment_rejected',
+            paymentRejectedBy: adminEmail,
+            paymentRejectedAt: now,
+            updatedAt: now,
+          });
+          tx.set(
+            doc(db, 'paymentTransactions', `PTX-${order.id}`),
+            {
+              id: `PTX-${order.id}`,
+              orderId: order.id,
+              buyerId: latest.buyerId,
+              status: 'failed',
+              failureReason: 'Payment verification rejected by Admin.',
+              verifiedBy: adminEmail,
+              updatedAt: now,
+            },
+            { merge: true },
+          );
+          for (const so of sellerOrders.filter((s) => s.orderId === order.id)) {
+            tx.update(doc(db, 'sellerOrders', so.id), {
+              paymentStatus: 'payment_rejected',
+              settlementStatus: 'pending_payment',
+              updatedAt: now,
+            });
+          }
         });
         await onLog(
           'order_payment_rejected',
@@ -350,28 +437,38 @@ export const OrdersManagementPanel: React.FC<{
           if (latestOrder.paymentStatus === 'paid' && !latestOrder.buyerWalletRefunded) {
             const amt = Number(latestOrder.grandTotal) || 0;
             if (amt > 0 && uSnap.exists()) {
-              const nextBuyerBal = getBuyerWalletBalance(uSnap.data()) + amt;
+              const prevBuyerBal = getBuyerWalletBalance(uSnap.data());
+              const nextBuyerBal = Math.round((prevBuyerBal + amt) * 100) / 100;
               tx.update(buyerRef, {
                 buyerWalletBalance: nextBuyerBal,
                 updatedAt: now,
               });
-              tx.set(refundTxRef, {
-                id: refundTxId,
-                userId: latestOrder.buyerId,
-                walletType: 'buyer',
-                type: 'refund',
-                amount: amt,
-                method: latestOrder.paymentMethod || 'buyer_wallet',
-                note: `Refund for order #${latestOrder.id}`,
-                status: 'completed',
-                createdAt: now,
-              });
+              tx.set(
+                refundTxRef,
+                buildWalletLedgerEntry({
+                  id: refundTxId,
+                  userId: latestOrder.buyerId,
+                  walletType: 'buyer',
+                  type: 'refund',
+                  amount: amt,
+                  previousBalance: prevBuyerBal,
+                  newBalance: nextBuyerBal,
+                  orderId: latestOrder.id,
+                  relatedId: latestOrder.id,
+                  adminId: adminEmail,
+                  method: latestOrder.paymentMethod || 'buyer_wallet',
+                  note: `Refund for order #${latestOrder.id}`,
+                  status: 'completed',
+                  createdAt: now,
+                }),
+              );
               refundedAmount = amt;
             }
             tx.update(orderRef, {
               orderStatus: nextStatus,
               paymentStatus: 'refunded',
               buyerWalletRefunded: true,
+              refundedAmount,
               statusHistory: history,
               updatedAt: now,
             });
@@ -383,6 +480,62 @@ export const OrdersManagementPanel: React.FC<{
             });
           }
         });
+
+        // Reverse any previously credited seller sub-orders cleanly (never drive negative)
+        const creditedSubs = sellerOrders.filter(
+          (so) => so.orderId === order.id && so.sellerWalletCredited && !so.sellerWalletReversed,
+        );
+        for (const so of creditedSubs) {
+          if (!so.sellerOwnerId) continue;
+          const subRef = doc(db, 'sellerOrders', so.id);
+          const sellerUserRef = doc(db, 'users', so.sellerOwnerId);
+          const revTxId = `WTX-REVERSAL-${so.id}`;
+          const revTxRef = doc(db, 'wallet_transactions', revTxId);
+          await runTransaction(db, async (tx) => {
+            const [soSnap, sSnap] = await Promise.all([tx.get(subRef), tx.get(sellerUserRef)]);
+            if (!soSnap.exists() || !sSnap.exists()) return;
+            const latestSo = soSnap.data() as SellerOrder;
+            const rev = computeSellerEarningReversal({
+              sellerWalletBalance: getSellerWalletBalance(sSnap.data()),
+              creditedNetAmount: Number(latestSo.sellerNetAmount || 0),
+              sellerWalletCredited: latestSo.sellerWalletCredited === true,
+              sellerWalletReversed: latestSo.sellerWalletReversed === true,
+            });
+            if (!rev.shouldReverse) return;
+            tx.update(sellerUserRef, { sellerWalletBalance: rev.newBalance, updatedAt: now });
+            tx.set(
+              revTxRef,
+              buildWalletLedgerEntry({
+                id: revTxId,
+                userId: latestSo.sellerOwnerId,
+                walletType: 'seller',
+                type: 'seller_reversal',
+                amount: rev.debitedAmount,
+                previousBalance: rev.previousBalance,
+                newBalance: rev.newBalance,
+                orderId: latestSo.orderId,
+                sellerOrderId: so.id,
+                relatedId: latestSo.orderId,
+                adminId: adminEmail,
+                method: 'escrow',
+                note:
+                  rev.shortfallAmount > 0
+                    ? `Reversal for ${nextStatus} order #${latestSo.orderId} (shortfall PKR ${rev.shortfallAmount})`
+                    : `Reversal for ${nextStatus} order #${latestSo.orderId}`,
+                status: 'completed',
+                createdAt: now,
+              }),
+            );
+            tx.update(subRef, {
+              fulfillmentStatus: nextStatus === 'refunded' ? 'refunded' : 'cancelled',
+              sellerWalletReversed: true,
+              sellerWalletReversedAt: now,
+              settlementStatus: nextStatus === 'refunded' ? 'reversed' : 'cancelled',
+              ...(rev.shortfallAmount > 0 ? { reversalShortfall: rev.shortfallAmount } : {}),
+              updatedAt: now,
+            });
+          });
+        }
       } else {
         await updateDoc(doc(db, 'orders', order.id), {
           orderStatus: nextStatus,
@@ -416,31 +569,41 @@ export const OrdersManagementPanel: React.FC<{
                 netAmt > 0 &&
                 Boolean(sellerUserRef && uSnap && uSnap.exists());
 
-              if (canCredit && sellerUserRef) {
+              if (canCredit && sellerUserRef && uSnap && uSnap.exists()) {
+                const prevSellerBal = getSellerWalletBalance(uSnap.data());
+                const nextSellerBal = Math.round((prevSellerBal + netAmt) * 100) / 100;
                 tx.update(sellerUserRef, {
-                  sellerWalletBalance: increment(netAmt),
+                  sellerWalletBalance: nextSellerBal,
                   lastCreditedSellerOrderId: so.id,
                   updatedAt: now,
                 });
-                tx.set(earnTxRef, {
-                  id: earnTxId,
-                  sellerOrderId: so.id,
-                  orderId: latestSo.orderId,
-                  userId: latestSo.sellerOwnerId,
-                  walletType: 'seller',
-                  type: 'seller_earning',
-                  amount: netAmt,
-                  method: 'cod',
-                  note: `COD payment received for delivered order #${latestSo.orderId}`,
-                  status: 'completed',
-                  createdAt: now,
-                });
+                tx.set(
+                  earnTxRef,
+                  buildWalletLedgerEntry({
+                    id: earnTxId,
+                    userId: latestSo.sellerOwnerId,
+                    walletType: 'seller',
+                    type: 'seller_earning',
+                    amount: netAmt,
+                    previousBalance: prevSellerBal,
+                    newBalance: nextSellerBal,
+                    orderId: latestSo.orderId,
+                    sellerOrderId: so.id,
+                    relatedId: latestSo.orderId,
+                    adminId: adminEmail,
+                    method: 'cod',
+                    note: `COD payment received for delivered order #${latestSo.orderId}`,
+                    status: 'completed',
+                    createdAt: now,
+                  }),
+                );
                 totalCreditedSellerAmt += netAmt;
                 tx.update(subRef, {
                   fulfillmentStatus: 'delivered',
                   paymentStatus: 'paid',
                   sellerWalletCredited: true,
                   sellerWalletCreditedAt: now,
+                  settlementStatus: 'credited',
                   updatedAt: now,
                 });
               } else {
@@ -523,32 +686,42 @@ export const OrdersManagementPanel: React.FC<{
           const codOrder = isCodSub || String(latestSo.paymentMethod || '').toLowerCase() === 'cod';
 
           if (!latestSo.sellerWalletCredited && !txSnap.exists() && netAmt > 0 && uSnap.exists()) {
+            const prevSellerBal = getSellerWalletBalance(uSnap.data());
+            const nextSellerBal = Math.round((prevSellerBal + netAmt) * 100) / 100;
             tx.update(sellerUserRef, {
-              sellerWalletBalance: increment(netAmt),
+              sellerWalletBalance: nextSellerBal,
               lastCreditedSellerOrderId: so.id,
               updatedAt: now,
             });
-            tx.set(earnTxRef, {
-              id: earnTxId,
-              sellerOrderId: so.id,
-              orderId: latestSo.orderId,
-              userId: latestSo.sellerOwnerId,
-              walletType: 'seller',
-              type: 'seller_earning',
-              amount: netAmt,
-              method: codOrder ? 'cod' : 'escrow',
-              note: codOrder
-                ? `COD payment received for delivered order #${latestSo.orderId}`
-                : `Delivered order #${latestSo.orderId}`,
-              status: 'completed',
-              createdAt: now,
-            });
+            tx.set(
+              earnTxRef,
+              buildWalletLedgerEntry({
+                id: earnTxId,
+                userId: latestSo.sellerOwnerId,
+                walletType: 'seller',
+                type: 'seller_earning',
+                amount: netAmt,
+                previousBalance: prevSellerBal,
+                newBalance: nextSellerBal,
+                orderId: latestSo.orderId,
+                sellerOrderId: so.id,
+                relatedId: latestSo.orderId,
+                adminId: adminEmail,
+                method: codOrder ? 'cod' : 'escrow',
+                note: codOrder
+                  ? `COD payment received for delivered order #${latestSo.orderId}`
+                  : `Delivered order #${latestSo.orderId}`,
+                status: 'completed',
+                createdAt: now,
+              }),
+            );
             creditedSellerAmt = netAmt;
             tx.update(subRef, {
               fulfillmentStatus: 'delivered',
               ...(codOrder ? { paymentStatus: 'paid' } : {}),
               sellerWalletCredited: true,
               sellerWalletCreditedAt: now,
+              settlementStatus: 'credited',
               updatedAt: now,
             });
           } else {
@@ -628,7 +801,7 @@ export const OrdersManagementPanel: React.FC<{
               ...filtered.map((o) => [
                 o.id,
                 o.buyerName,
-                o.buyerPhone,
+                formatPhoneForDisplay(o.buyerPhone),
                 o.city,
                 o.paymentMethod,
                 getEffectivePaymentStatus(
@@ -729,7 +902,7 @@ export const OrdersManagementPanel: React.FC<{
                       <td className={`${tdCls} font-mono font-bold text-slate-900`}>{o.id}</td>
                       <td className={tdCls}>
                         <div className="font-semibold">{o.buyerName}</div>
-                        <div className="text-[11px] text-slate-500">{o.city} · {o.buyerPhone}</div>
+                        <div className="text-[11px] text-slate-500" dir="ltr">{o.city} · {formatPhoneForDisplay(o.buyerPhone)}</div>
                       </td>
                       <td className={tdCls}>
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -823,9 +996,18 @@ export const OrdersManagementPanel: React.FC<{
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="rounded-xl bg-slate-50 p-3.5 space-y-1">
                 <div className="font-bold text-slate-900">Customer &amp; Shipping</div>
-                <div>{selected.buyerName} ({selected.buyerPhone})</div>
+                <div>{selected.buyerName} (<span dir="ltr">{formatPhoneForDisplay(selected.buyerPhone)}</span>)</div>
                 <div>{selected.buyerEmail}</div>
-                <div>{selected.shippingAddress}, {selected.city} {selected.country || ''}</div>
+                <div>
+                  {[
+                    selected.shippingAddress,
+                    [selected.city, selected.province].filter(Boolean).join(', '),
+                    selected.postalCode,
+                    selected.country,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                </div>
               </div>
               <div className="rounded-xl bg-slate-50 p-3.5 space-y-1.5">
                 <div className="font-bold text-slate-900">Payment Summary</div>
@@ -846,7 +1028,19 @@ export const OrdersManagementPanel: React.FC<{
                   })()}
                 </div>
                 {(selected.tid || selected.paymentTid) && (
-                  <div className="font-mono">TID: <strong>{selected.tid || selected.paymentTid}</strong></div>
+                  <div className="font-mono flex items-center gap-1.5 flex-wrap">
+                    <span>TID: <strong>{selected.tid || selected.paymentTid}</strong></span>
+                    {duplicateOrderTidKeys.has(
+                      normalizePaymentReferenceKey(
+                        selected.paymentMethod,
+                        selected.tid || selected.paymentTid || '',
+                      ),
+                    ) && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-extrabold uppercase">
+                        <AlertTriangle className="w-2.5 h-2.5" /> Duplicate TID
+                      </span>
+                    )}
+                  </div>
                 )}
                 <div className="font-bold text-[#0B5ED7]">Grand Total: {formatPkr(selected.grandTotal)}</div>
                 {(selected.paymentScreenshotUrl || selected.screenshotUrl) && (
@@ -883,6 +1077,111 @@ export const OrdersManagementPanel: React.FC<{
                     </button>
                   </div>
                 )}
+                {String(selected.paymentMethod || '').toLowerCase() === 'cod' &&
+                  selected.orderStatus !== 'cancelled' &&
+                  selected.orderStatus !== 'refunded' && (
+                    <div className="pt-1">
+                      {selected.codReconciled ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                          <CheckCircle2 className="w-3 h-3" /> COD Reconciled
+                          {selected.codReconciledBy ? ` by ${selected.codReconciledBy}` : ''}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={processingPaymentId === selected.id}
+                          onClick={() => {
+                            void (async () => {
+                              setProcessingPaymentId(selected.id);
+                              const nowIso = new Date().toISOString();
+                              try {
+                                if (USE_CLOUD_FUNCTIONS) {
+                                  const res = await callAdminReconcileCodOrder({ orderId: selected.id });
+                                  showToast(`COD cash reconciled for ${selected.id} (${res.creditedSellers} seller(s) credited).`, 'success');
+                                } else {
+                                  const oRef = doc(db, 'orders', selected.id);
+                                  await updateDoc(oRef, {
+                                    paymentStatus: 'paid',
+                                    codReconciled: true,
+                                    codReconciledBy: adminEmail,
+                                    codReconciledAt: nowIso,
+                                    updatedAt: nowIso,
+                                  });
+                                  const subs = sellerOrders.filter((s) => s.orderId === selected.id && s.fulfillmentStatus !== 'cancelled');
+                                  for (const so of subs) {
+                                    const sRef = doc(db, 'sellerOrders', so.id);
+                                    const eTxId = `WTX-EARN-${so.id}`;
+                                    const eTxRef = doc(db, 'wallet_transactions', eTxId);
+                                    const uRef = so.sellerOwnerId ? doc(db, 'users', so.sellerOwnerId) : null;
+                                    await runTransaction(db, async (tx) => {
+                                      const snaps = uRef
+                                        ? await Promise.all([tx.get(sRef), tx.get(eTxRef), tx.get(uRef)])
+                                        : await Promise.all([tx.get(sRef), tx.get(eTxRef)]);
+                                      if (!snaps[0].exists()) return;
+                                      const latestSo = snaps[0].data() as SellerOrder;
+                                      const uSnap = uRef ? snaps[2] : null;
+                                      const netAmt = Math.max(0, Math.round((Number(latestSo.sellerNetAmount) || 0) * 100) / 100);
+                                      if (!latestSo.sellerWalletCredited && !snaps[1].exists() && netAmt > 0 && uRef && uSnap && uSnap.exists()) {
+                                        const prevBal = getSellerWalletBalance(uSnap.data());
+                                        const nextBal = Math.round((prevBal + netAmt) * 100) / 100;
+                                        tx.update(uRef, { sellerWalletBalance: nextBal, lastCreditedSellerOrderId: so.id, updatedAt: nowIso });
+                                        tx.set(eTxRef, buildWalletLedgerEntry({
+                                          id: eTxId,
+                                          userId: latestSo.sellerOwnerId,
+                                          walletType: 'seller',
+                                          type: 'seller_earning',
+                                          amount: netAmt,
+                                          previousBalance: prevBal,
+                                          newBalance: nextBal,
+                                          orderId: latestSo.orderId,
+                                          sellerOrderId: so.id,
+                                          relatedId: latestSo.orderId,
+                                          adminId: adminEmail,
+                                          method: 'cod',
+                                          note: `COD cash reconciled for order #${latestSo.orderId}`,
+                                          status: 'completed',
+                                          createdAt: nowIso,
+                                        }));
+                                        tx.update(sRef, {
+                                          paymentStatus: 'paid',
+                                          codReconciled: true,
+                                          codReconciledBy: adminEmail,
+                                          codReconciledAt: nowIso,
+                                          sellerWalletCredited: true,
+                                          sellerWalletCreditedAt: nowIso,
+                                          settlementStatus: 'credited',
+                                          updatedAt: nowIso,
+                                        });
+                                      } else {
+                                        tx.update(sRef, {
+                                          paymentStatus: 'paid',
+                                          codReconciled: true,
+                                          codReconciledBy: adminEmail,
+                                          codReconciledAt: nowIso,
+                                          updatedAt: nowIso,
+                                        });
+                                      }
+                                    });
+                                  }
+                                  showToast(`COD cash reconciled for order ${selected.id}.`, 'success');
+                                }
+                                await onLog('cod_reconciled', 'order', selected.id, `Admin reconciled COD cash for order ${selected.id}`);
+                                setSelected((prev) => prev?.id === selected.id ? { ...prev, paymentStatus: 'paid', codReconciled: true, codReconciledBy: adminEmail, codReconciledAt: nowIso } : prev);
+                                onRefresh();
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'Failed to reconcile COD order.', 'error');
+                              } finally {
+                                setProcessingPaymentId(null);
+                              }
+                            })();
+                          }}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Confirm &amp; Reconcile COD Cash
+                        </button>
+                      )}
+                    </div>
+                  )}
               </div>
             </div>
 
@@ -1030,29 +1329,62 @@ export const ReturnsRefundsPanel: React.FC<{
           const [oSnap, uSnap] = await Promise.all([tx.get(orderRef), tx.get(buyerRef)]);
           if (oSnap.exists()) {
             const ord = oSnap.data() as MarketplaceOrder;
-            if (ord.paymentStatus === 'paid' && !ord.buyerWalletRefunded && Number(ord.grandTotal) > 0 && uSnap.exists()) {
-              const amt = Number(ord.grandTotal) || 0;
-              const nextBal = getBuyerWalletBalance(uSnap.data()) + amt;
+            const check = validateRefundCalculation({
+              orderGrandTotal: Number(ord.grandTotal) || 0,
+              paymentStatus: String(ord.paymentStatus || ''),
+              alreadyRefunded: ord.buyerWalletRefunded === true,
+              requestedAmount: rec.refundAmount,
+            });
+            if (ord.buyerWalletRefunded || ord.paymentStatus === 'refunded') {
+              throw new Error('This order has already been refunded.');
+            }
+            if (check.allowed && uSnap.exists()) {
+              const amt = check.refundAmount;
+              const prevBal = getBuyerWalletBalance(uSnap.data());
+              const nextBal = Math.round((prevBal + amt) * 100) / 100;
+              const finalRef = refId.trim() || `WALLET-REF-${rec.orderId}`;
               tx.update(buyerRef, { buyerWalletBalance: nextBal, updatedAt: now });
-              tx.set(refundTxRef, {
-                id: refundTxId,
-                userId: rec.buyerId,
-                walletType: 'buyer',
-                type: 'refund',
-                amount: amt,
-                method: ord.paymentMethod || 'buyer_wallet',
-                adminTid: refId.trim(),
-                note: `Refund approved for order #${rec.orderId}`,
-                status: 'completed',
-                createdAt: now,
-              });
+              tx.set(
+                refundTxRef,
+                buildWalletLedgerEntry({
+                  id: refundTxId,
+                  userId: rec.buyerId,
+                  walletType: 'buyer',
+                  type: 'refund',
+                  amount: amt,
+                  previousBalance: prevBal,
+                  newBalance: nextBal,
+                  orderId: rec.orderId,
+                  relatedId: rec.id,
+                  adminId: 'admin',
+                  method: ord.paymentMethod || 'buyer_wallet',
+                  adminTid: finalRef,
+                  note: note.trim() || `Refund approved for order #${rec.orderId}`,
+                  status: 'completed',
+                  createdAt: now,
+                }),
+              );
               refundedAmount = amt;
               tx.update(orderRef, {
                 orderStatus: 'refunded',
                 paymentStatus: 'refunded',
                 buyerWalletRefunded: true,
+                refundedAmount: amt,
                 updatedAt: now,
               });
+              tx.set(
+                doc(db, 'paymentTransactions', `PTX-${rec.orderId}`),
+                {
+                  id: `PTX-${rec.orderId}`,
+                  orderId: rec.orderId,
+                  buyerId: rec.buyerId,
+                  status: 'refunded',
+                  gatewayReference: finalRef,
+                  verifiedBy: 'admin',
+                  updatedAt: now,
+                },
+                { merge: true },
+              );
             } else {
               tx.update(orderRef, { orderStatus: 'refunded', updatedAt: now });
             }
@@ -1150,11 +1482,18 @@ export const ReturnsRefundsPanel: React.FC<{
               <button onClick={() => void updateReturn(active, { status: 'investigating', returnStatus: 'approved', refundStatus: 'approved', resolutionNote: note }, 'return_approved')} className="h-8 px-3 rounded-lg bg-[#0B5ED7] text-white text-xs font-semibold cursor-pointer">Approve Return</button>
               <button
                 onClick={() => {
-                  if (!refId.trim()) {
-                    showToast('Enter the payment provider refund reference ID before confirming refund completion.', 'error');
-                    return;
-                  }
-                  void updateReturn(active, { status: 'resolved', refundStatus: 'confirmed_by_gateway', refundReferenceId: refId.trim(), resolutionNote: note }, 'refund_confirmed');
+                  const finalRef = refId.trim() || `WALLET-REF-${active.orderId}`;
+                  void updateReturn(
+                    active,
+                    {
+                      status: 'resolved',
+                      returnStatus: 'received',
+                      refundStatus: refId.trim() ? 'confirmed_by_gateway' : 'approved',
+                      refundReferenceId: finalRef,
+                      resolutionNote: note,
+                    },
+                    'refund_confirmed',
+                  );
                 }}
                 className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
               >
@@ -1304,6 +1643,13 @@ export const PaymentsTransactionsPanel: React.FC<{
   const [previewImg, setPreviewImg] = useState<{ title: string; url: string } | null>(null);
   const [approveWithdrawTarget, setApproveWithdrawTarget] = useState<WalletWithdrawalRequest | null>(null);
   const [adminTidInput, setAdminTidInput] = useState('');
+  const [topupConfirm, setTopupConfirm] = useState<{ req: WalletTopupRequest; decision: 'approve' | 'reject' } | null>(null);
+  const [topupAdminNote, setTopupAdminNote] = useState('');
+
+  const duplicateTopupKeys = useMemo(
+    () => findDuplicatePaymentReferences(walletTopups),
+    [walletTopups],
+  );
 
   const pendingTopupsCount = useMemo(
     () => walletTopups.filter((t) => t.status === 'pending').length,
@@ -1314,16 +1660,18 @@ export const PaymentsTransactionsPanel: React.FC<{
     [walletWithdrawals],
   );
 
-  // PART 4: Approve / Reject Deposit (wallet_topups) with runTransaction + increment
-  const handleTopupDecision = async (req: WalletTopupRequest, decision: 'approve' | 'reject') => {
+  // PART 4: Approve / Reject Deposit (wallet_topups) with atomic runTransaction + full audit ledger
+  const handleTopupDecision = async (req: WalletTopupRequest, decision: 'approve' | 'reject', adminNote?: string) => {
     if (req.status !== 'pending') return;
     setBusyId(req.id);
     const now = new Date().toISOString();
+    const cleanNote = (adminNote || '').trim().slice(0, 400);
     try {
       if (USE_CLOUD_FUNCTIONS) {
         await callAdminApproveWalletTopUp({
           txId: req.id,
           decision: decision === 'approve' ? 'approved' : 'rejected',
+          ...(cleanNote ? { adminNote: cleanNote } : {}),
         });
         showToast?.(
           decision === 'approve'
@@ -1335,24 +1683,29 @@ export const PaymentsTransactionsPanel: React.FC<{
         return;
       }
 
+      const topupRef = doc(db, 'wallet_topups', req.id);
       if (decision === 'approve') {
-        const topupRef = doc(db, 'wallet_topups', req.id);
         const userRef = doc(db, 'users', req.userId);
         const txId = `WTX-TOPUP-${req.id}`;
         const txRef = doc(db, 'wallet_transactions', txId);
 
         await runTransaction(db, async (tx) => {
-          const [snap, userSnap] = await Promise.all([tx.get(topupRef), tx.get(userRef)]);
+          const [snap, userSnap, existingTxSnap] = await Promise.all([
+            tx.get(topupRef),
+            tx.get(userRef),
+            tx.get(txRef),
+          ]);
           if (!snap.exists()) throw new Error('Deposit request not found.');
           if (!userSnap.exists()) throw new Error('User account not found.');
           const latest = snap.data() as WalletTopupRequest;
-          if (latest.status !== 'pending') {
+          if (latest.status !== 'pending' || existingTxSnap.exists()) {
             throw new Error('This deposit request has already been processed.');
           }
           const amt = Number(latest.amount) || 0;
           if (amt <= 0) throw new Error('Invalid deposit amount.');
 
-          const nextBuyerBalance = getBuyerWalletBalance(userSnap.data()) + amt;
+          const prevBuyerBalance = getBuyerWalletBalance(userSnap.data());
+          const nextBuyerBalance = Math.round((prevBuyerBalance + amt) * 100) / 100;
           tx.update(userRef, {
             buyerWalletBalance: nextBuyerBalance,
             updatedAt: now,
@@ -1361,18 +1714,28 @@ export const PaymentsTransactionsPanel: React.FC<{
             status: 'approved',
             approvedBy: adminEmail,
             approvedAt: now,
+            ...(cleanNote ? { adminNote: cleanNote } : {}),
           });
-          tx.set(txRef, {
-            id: txId,
-            userId: latest.userId,
-            walletType: 'buyer',
-            type: 'topup',
-            amount: amt,
-            method: latest.method,
-            tid: latest.tid,
-            status: 'completed',
-            createdAt: now,
-          });
+          tx.set(
+            txRef,
+            buildWalletLedgerEntry({
+              id: txId,
+              userId: latest.userId,
+              walletType: 'buyer',
+              type: 'topup',
+              amount: amt,
+              previousBalance: prevBuyerBalance,
+              newBalance: nextBuyerBalance,
+              relatedId: req.id,
+              adminId: adminEmail,
+              method: latest.method,
+              tid: latest.tid,
+              ...(latest.remarks ? { remarks: latest.remarks } : {}),
+              note: cleanNote || `Approved deposit ${req.id}`,
+              status: 'completed',
+              createdAt: now,
+            }),
+          );
         });
 
         await onLog?.(
@@ -1383,16 +1746,25 @@ export const PaymentsTransactionsPanel: React.FC<{
         );
         showToast?.(`Deposit PKR ${req.amount.toLocaleString()} approved & credited instantly!`, 'success');
       } else {
-        await updateDoc(doc(db, 'wallet_topups', req.id), {
-          status: 'rejected',
-          rejectedBy: adminEmail,
-          rejectedAt: now,
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(topupRef);
+          if (!snap.exists()) throw new Error('Deposit request not found.');
+          const latest = snap.data() as WalletTopupRequest;
+          if (latest.status !== 'pending') {
+            throw new Error(`Deposit request is already ${latest.status}.`);
+          }
+          tx.update(topupRef, {
+            status: 'rejected',
+            rejectedBy: adminEmail,
+            rejectedAt: now,
+            ...(cleanNote ? { adminNote: cleanNote } : {}),
+          });
         });
         await onLog?.(
           'wallet_topup_rejected',
           'wallet_topups',
           req.id,
-          `Rejected deposit PKR ${req.amount} for ${req.userEmail}`,
+          `Rejected deposit PKR ${req.amount} for ${req.userEmail}${cleanNote ? ` — ${cleanNote}` : ''}`,
         );
         showToast?.(`Deposit request ${req.id} rejected.`, 'info');
       }
@@ -1428,7 +1800,7 @@ export const PaymentsTransactionsPanel: React.FC<{
       const txRef = doc(db, 'wallet_transactions', txId);
 
       await runTransaction(db, async (tx) => {
-        const snap = await tx.get(wdrRef);
+        const [snap, userSnap] = await Promise.all([tx.get(wdrRef), tx.get(userRef)]);
         if (!snap.exists()) throw new Error('Withdrawal request not found.');
         const latest = snap.data() as WalletWithdrawalRequest;
         if (latest.status !== 'pending') {
@@ -1437,8 +1809,10 @@ export const PaymentsTransactionsPanel: React.FC<{
         const amt = Number(latest.amount) || 0;
         if (amt <= 0) throw new Error('Invalid withdrawal amount.');
 
+        const prevHeld = userSnap.exists() ? getBuyerHeldBalance(userSnap.data()) : 0;
+        const nextHeld = Math.max(0, Math.round((prevHeld - amt) * 100) / 100);
         tx.update(userRef, {
-          heldBalance: increment(-amt),
+          heldBalance: nextHeld,
           updatedAt: now,
         });
         tx.update(wdrRef, {
@@ -1447,17 +1821,25 @@ export const PaymentsTransactionsPanel: React.FC<{
           approvedBy: adminEmail,
           approvedAt: now,
         });
-        tx.set(txRef, {
-          id: txId,
-          userId: latest.userId,
-          walletType: 'buyer',
-          type: 'withdraw',
-          amount: amt,
-          method: latest.method,
-          adminTid: cleanAdminTid,
-          status: 'completed',
-          createdAt: now,
-        });
+        tx.set(
+          txRef,
+          buildWalletLedgerEntry({
+            id: txId,
+            userId: latest.userId,
+            walletType: 'buyer',
+            type: 'withdraw',
+            amount: amt,
+            previousBalance: prevHeld,
+            newBalance: nextHeld,
+            relatedId: req.id,
+            adminId: adminEmail,
+            method: latest.method,
+            adminTid: cleanAdminTid,
+            note: `Withdrawal completed (${req.id})`,
+            status: 'completed',
+            createdAt: now,
+          }),
+        );
       });
 
       await onLog?.(
@@ -1498,12 +1880,13 @@ export const PaymentsTransactionsPanel: React.FC<{
         const amt = Number(latest.amount) || 0;
         if (amt <= 0) throw new Error('Invalid withdrawal amount.');
 
-        const nextBuyerBalance = userSnap.exists()
-          ? getBuyerWalletBalance(userSnap.data()) + amt
-          : amt;
+        const prevBuyerBalance = userSnap.exists() ? getBuyerWalletBalance(userSnap.data()) : 0;
+        const prevHeld = userSnap.exists() ? getBuyerHeldBalance(userSnap.data()) : 0;
+        const nextBuyerBalance = Math.round((prevBuyerBalance + amt) * 100) / 100;
+        const nextHeld = Math.max(0, Math.round((prevHeld - amt) * 100) / 100);
         tx.update(userRef, {
           buyerWalletBalance: nextBuyerBalance,
-          heldBalance: increment(-amt),
+          heldBalance: nextHeld,
           updatedAt: now,
         });
         tx.update(wdrRef, {
@@ -1772,7 +2155,19 @@ export const PaymentsTransactionsPanel: React.FC<{
                         </td>
                         <td className={`${tdCls} font-semibold`}>{getManualMethodLabel(req.method)}</td>
                         <td className={tdCls}>
-                          <div className="font-mono font-bold text-slate-800">{req.tid}</div>
+                          <div className="font-mono font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                            <span>{req.tid}</span>
+                            {duplicateTopupKeys.has(normalizePaymentReferenceKey(req.method, req.tid)) && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-extrabold uppercase">
+                                <AlertTriangle className="w-2.5 h-2.5" /> Duplicate TID
+                              </span>
+                            )}
+                          </div>
+                          {req.remarks && (
+                            <div className="text-[11px] text-slate-500 mt-0.5 max-w-[220px] truncate" title={req.remarks}>
+                              Note: {req.remarks}
+                            </div>
+                          )}
                           {req.screenshotUrl && (
                             <button
                               type="button"
@@ -1793,13 +2188,18 @@ export const PaymentsTransactionsPanel: React.FC<{
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${statusPillClass(req.status)}`}>
                             {req.status}
                           </span>
+                          {req.adminNote && (
+                            <div className="text-[10px] text-slate-500 mt-0.5 max-w-[160px] truncate" title={req.adminNote}>
+                              {req.adminNote}
+                            </div>
+                          )}
                         </td>
                         <td className={tdCls}>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               disabled={!isPending || isBusy}
-                              onClick={() => void handleTopupDecision(req, 'approve')}
+                              onClick={() => { setTopupConfirm({ req, decision: 'approve' }); setTopupAdminNote(''); }}
                               className="h-7 px-2.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
@@ -1808,7 +2208,7 @@ export const PaymentsTransactionsPanel: React.FC<{
                             <button
                               type="button"
                               disabled={!isPending || isBusy}
-                              onClick={() => void handleTopupDecision(req, 'reject')}
+                              onClick={() => { setTopupConfirm({ req, decision: 'reject' }); setTopupAdminNote(''); }}
                               className="h-7 px-2.5 rounded bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <XCircle className="w-3 h-3" />
@@ -2018,6 +2418,87 @@ export const PaymentsTransactionsPanel: React.FC<{
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Deposit Approve / Reject Confirmation Modal */}
+      {topupConfirm && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4"
+          onClick={() => !busyId && setTopupConfirm(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-display font-extrabold text-base text-slate-900">
+                {topupConfirm.decision === 'approve' ? 'Approve Wallet Deposit' : 'Reject Wallet Deposit'}
+              </h3>
+              <button
+                type="button"
+                disabled={Boolean(busyId)}
+                onClick={() => setTopupConfirm(null)}
+                className="p-1 rounded hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+              <div><strong>User:</strong> {topupConfirm.req.userName} ({topupConfirm.req.userEmail})</div>
+              <div><strong>Amount:</strong> <span className="font-bold text-[#0B5ED7]">PKR {Number(topupConfirm.req.amount).toLocaleString()}</span></div>
+              <div><strong>Method / TID:</strong> {getManualMethodLabel(topupConfirm.req.method)} · <span className="font-mono">{topupConfirm.req.tid}</span></div>
+              {duplicateTopupKeys.has(normalizePaymentReferenceKey(topupConfirm.req.method, topupConfirm.req.tid)) && (
+                <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 font-semibold flex items-center gap-1.5 mt-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Warning: This TID appears on multiple deposit requests. Verify bank statement carefully before approving.
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Admin Note {topupConfirm.decision === 'reject' ? '(Recommended reason)' : '(Optional)'}
+              </label>
+              <textarea
+                rows={2}
+                maxLength={400}
+                value={topupAdminNote}
+                onChange={(e) => setTopupAdminNote(e.target.value)}
+                placeholder={topupConfirm.decision === 'reject' ? 'e.g. Payment reference not found in statement' : 'Optional verification note'}
+                className="w-full p-2.5 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyId)}
+                onClick={() => setTopupConfirm(null)}
+                className="h-9 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(busyId)}
+                onClick={() => {
+                  const target = topupConfirm;
+                  const noteVal = topupAdminNote;
+                  void handleTopupDecision(target.req, target.decision, noteVal).then(() => {
+                    setTopupConfirm(null);
+                    setTopupAdminNote('');
+                  });
+                }}
+                className={`h-9 px-4 rounded-lg text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  topupConfirm.decision === 'approve'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {busyId === topupConfirm.req.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {topupConfirm.decision === 'approve' ? 'Confirm & Credit Wallet' : 'Confirm Reject'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

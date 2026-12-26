@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, Clock, ShoppingBag, Store } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { useSiteConfig } from '../context/SiteConfigContext';
 
 interface ModeSwitcherToggleProps {
   tone?: 'light' | 'dark';
@@ -31,6 +32,7 @@ export const ModeSwitcherToggle: React.FC<ModeSwitcherToggleProps> = ({
     switchMode,
     navigate,
   } = useMarketplace();
+  const { websiteName } = useSiteConfig();
 
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -150,7 +152,9 @@ export const ModeSwitcherToggle: React.FC<ModeSwitcherToggleProps> = ({
                   ? 'Seller Mode'
                   : sellerStatus === 'pending'
                     ? 'Seller Application Pending'
-                    : 'Become a Seller'}
+                    : sellerStatus === 'rejected'
+                      ? 'Seller Application Rejected'
+                      : 'Become a Seller'}
               </span>
               <span
                 className={`block text-[10px] leading-tight truncate ${
@@ -161,7 +165,9 @@ export const ModeSwitcherToggle: React.FC<ModeSwitcherToggleProps> = ({
                   ? 'Dashboard, Products, Orders & Wallet'
                   : sellerStatus === 'pending'
                     ? 'Awaiting Admin Approval'
-                    : 'Register as Seller on ABBASIHUB'}
+                    : sellerStatus === 'rejected'
+                      ? 'View feedback & re-apply'
+                      : `Register as Seller on ${websiteName}`}
               </span>
             </span>
           </span>
@@ -290,7 +296,9 @@ export const ModeSwitcherToggle: React.FC<ModeSwitcherToggleProps> = ({
                     ? 'Seller Mode'
                     : sellerStatus === 'pending'
                       ? 'Seller Pending Approval'
-                      : 'Become a Seller'}
+                      : sellerStatus === 'rejected'
+                        ? 'Seller App Rejected'
+                        : 'Become a Seller'}
                 </div>
                 <div
                   className={`text-[11px] leading-tight truncate mt-0.5 ${
@@ -303,7 +311,9 @@ export const ModeSwitcherToggle: React.FC<ModeSwitcherToggleProps> = ({
                     ? 'Dashboard, Products & Inventory'
                     : sellerStatus === 'pending'
                       ? 'View application status'
-                      : 'Register as Seller · Open Store'}
+                      : sellerStatus === 'rejected'
+                        ? 'View feedback & re-apply'
+                        : 'Register as Seller · Open Store'}
                 </div>
               </div>
             </div>

@@ -28,6 +28,7 @@ import { VerifiedBadge } from '../components/VerifiedBadge';
 import { isDemoProductRecord } from '../data/demoCatalog';
 import { mergeCatalogReviews } from '../lib/demoModeHelpers';
 import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
+import { COUNTRIES } from '../data/localization';
 
 function extractBulletPoints(description: string): string[] {
   const clean = (description || '').trim();
@@ -59,11 +60,10 @@ export const ProductDetailPage: React.FC = () => {
     toggleCompare,
     firebaseUser,
     userProfile,
+    setPostLoginRedirect,
     showToast,
     t,
     translateCat,
-    demoMode,
-    demoReviews,
     fbaEnabled,
   } = useMarketplace();
 
@@ -79,9 +79,15 @@ export const ProductDetailPage: React.FC = () => {
   const [quantity, setQuantity] = useState<number>(1);
   const [liveReviewsState, setLiveReviewsState] = useState<ProductReview[]>([]);
   const reviews = useMemo(
-    () => mergeCatalogReviews(liveReviewsState, demoReviews, demoMode, product?.id),
-    [demoMode, demoReviews, liveReviewsState, product?.id],
+    () => mergeCatalogReviews(liveReviewsState, [], false, product?.id),
+    [liveReviewsState, product?.id],
   );
+  const displayReviewCount = reviews.length;
+  const displayRatingValue = useMemo(() => {
+    if (reviews.length === 0) return 0;
+    const sum = reviews.reduce((acc, rev) => acc + (Number(rev.rating) || 0), 0);
+    return Number((sum / reviews.length).toFixed(1));
+  }, [reviews]);
   const [buyerOrders, setBuyerOrders] = useState<MarketplaceOrder[]>([]);
   const [buyerSellerOrders, setBuyerSellerOrders] = useState<SellerOrder[]>([]);
   const [reviewRating, setReviewRating] = useState<number>(5);
@@ -93,6 +99,7 @@ export const ProductDetailPage: React.FC = () => {
   useEffect(() => {
     setSelectedVariant(product?.variants?.[0] || '');
     setQuantity(1);
+    setLiveReviewsState([]);
     if (!product?.id) return;
 
     const unsub = onSnapshot(
@@ -201,12 +208,14 @@ export const ProductDetailPage: React.FC = () => {
   const disc = discountPercent(product.price, product.previousPrice);
   const stockCount = Math.max(0, Number(product.stock) || 0);
   const maxSelectableQty = Math.max(1, Math.min(stockCount || 10, 20));
-  const ratingValue = (product.reviewCount ?? 0) > 0 ? Number(product.rating) || 0 : 0;
+  const ratingValue = displayRatingValue;
   const aboutBullets = extractBulletPoints(product.description);
   const buyerFirstName = (userProfile?.displayName || firebaseUser?.displayName || '').trim().split(' ')[0];
+  const activeCountryName = COUNTRIES.find((c) => c.code === country)?.name || country;
   const deliverLocation =
     [userProfile?.city, userProfile?.postalCode].filter(Boolean).join(' ') ||
-    (country === 'PK' ? 'Karachi 75600' : country);
+    activeCountryName ||
+    'Select location';
 
   const highlightItems =
     product.specifications && product.specifications.length >= 4
@@ -240,6 +249,12 @@ export const ProductDetailPage: React.FC = () => {
 
   const handleBuyNow = () => {
     addToCart(product, quantity, selectedVariant);
+    if (!firebaseUser) {
+      setPostLoginRedirect('checkout');
+      showToast('Please login as Buyer to continue to checkout.', 'info');
+      navigate('login', { authRole: 'buyer' });
+      return;
+    }
     navigate('checkout');
   };
 
@@ -379,8 +394,8 @@ export const ProductDetailPage: React.FC = () => {
                 href="#customer-reviews"
                 className="text-[#007185] hover:text-[#0B5ED7] hover:underline font-medium tabular-nums"
               >
-                {(product.reviewCount ?? 0).toLocaleString()}{' '}
-                {(product.reviewCount ?? 0) === 1 ? 'rating' : 'ratings'}
+                {displayReviewCount.toLocaleString()}{' '}
+                {displayReviewCount === 1 ? 'rating' : 'ratings'}
               </a>
               <span className="text-slate-300" aria-hidden="true">|</span>
               <span className="text-emerald-700 font-semibold">
@@ -710,7 +725,7 @@ export const ProductDetailPage: React.FC = () => {
         <div id="customer-reviews" className="bg-white/95 rounded-2xl border border-slate-200/80 p-6 shadow-xs">
           <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
             <h2 className="font-display font-bold text-lg text-slate-900">
-              Customer Reviews ({product.reviewCount ?? 0})
+              Customer Reviews ({displayReviewCount})
             </h2>
             <div className="flex items-center gap-2 text-sm">
               <div className="flex items-center gap-0.5">
@@ -724,7 +739,7 @@ export const ProductDetailPage: React.FC = () => {
                 ))}
               </div>
               <span className="font-bold text-slate-900 tabular-nums">
-                {(product.reviewCount ?? 0) > 0 ? `${ratingValue.toFixed(1)} out of 5` : 'No ratings yet'}
+                {displayReviewCount > 0 ? `${ratingValue.toFixed(1)} out of 5` : 'No ratings yet'}
               </span>
             </div>
           </div>

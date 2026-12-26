@@ -77,11 +77,20 @@ export const SellerStorefrontPage: React.FC = () => {
               <p className="text-sm text-slate-600 mt-0.5 break-words">{seller.tagline}</p>
               <div className="flex items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-1.5 flex-wrap">
                 <span className="flex items-center gap-1">
-                  <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                  <strong className="text-slate-800">{(Number(seller.rating) || 5).toFixed(1)}</strong> ({seller.reviewCount ?? 0} reviews)
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      (seller.reviewCount ?? 0) > 0
+                        ? 'text-amber-400 fill-amber-400'
+                        : 'text-slate-300'
+                    }`}
+                  />
+                  <strong className="text-slate-800">
+                    {(seller.reviewCount ?? 0) > 0 ? (Number(seller.rating) || 0).toFixed(1) : '0.0'}
+                  </strong>{' '}
+                  ({seller.reviewCount ?? 0} {(seller.reviewCount ?? 0) === 1 ? 'review' : 'reviews'})
                 </span>
                 <span className="flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" /> {seller.city || 'Pakistan'}, {seller.country || 'Pakistan'}
+                  <MapPin className="w-3.5 h-3.5" /> {[seller.city, seller.country].filter(Boolean).join(', ') || 'Global Store'}
                 </span>
                 <span className="tabular-nums">{storeProducts.length} Products</span>
                 <span className="tabular-nums">{(seller.followersCount ?? 0) + (following ? 1 : 0)} Followers</span>

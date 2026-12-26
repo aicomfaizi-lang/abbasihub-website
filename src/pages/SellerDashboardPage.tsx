@@ -84,6 +84,7 @@ import { COURIER_PARTNERS, formatPrice } from '../data/catalog';
 import { exportToCsv } from '../lib/adminPermissions';
 import { getOrderStatusLabel } from '../lib/orderTracking';
 import { getEffectivePaymentStatus, getOrderPaymentStatusBadge } from '../lib/manualPayments';
+import { buildWalletLedgerEntry } from '../lib/financialLedger';
 import {
   FBA_DISABLED_MESSAGE,
   getFulfillmentBadgeMeta,
@@ -109,6 +110,7 @@ import { SellerSponsoredPanel } from '../components/SellerSponsoredPanel';
 import { ModeSwitcherToggle } from '../components/ModeSwitcherToggle';
 import { LoginDropdown } from '../components/LoginDropdown';
 import { getSellerHeldBalance, getSellerWalletBalance } from '../lib/walletBalances';
+import { isDemoReviewRecord } from '../lib/demoModeHelpers';
 import {
   DateFilterPreset,
   OrderFilter,
@@ -404,7 +406,8 @@ export const SellerDashboardPage: React.FC = () => {
         const matchedRevs = allRevs
           .filter(
             (r) =>
-              (verDocId && r.sellerId === verDocId) || sellerProductIds.has(r.productId),
+              !isDemoReviewRecord(r) &&
+              ((verDocId && r.sellerId === verDocId) || sellerProductIds.has(r.productId)),
           )
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setSellerReviews(matchedRevs);
@@ -1113,6 +1116,10 @@ export const SellerDashboardPage: React.FC = () => {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasSellerRole || mySellerStore?.status !== 'approved' || mySellerStore?.isBlocked) {
+      showToast('Only Admin-approved, active sellers can list or edit products.', 'error');
+      return;
+    }
     const cleanTitle = title.trim();
     if (cleanTitle.length < 2) {
       showToast('Product name must be at least 2 characters.', 'error');
@@ -1186,7 +1193,7 @@ export const SellerDashboardPage: React.FC = () => {
         description: description.trim() || 'Quality product listed on ABBASIHUB.',
         variants: cleanedVariants,
         specifications: cleanedSpecs,
-        rating: existing?.rating ?? 5.0,
+        rating: (existing?.reviewCount ?? 0) > 0 ? existing?.rating ?? 0 : 0,
         reviewCount: existing?.reviewCount ?? 0,
         shippingFee: Number.isFinite(Number(shippingFee)) ? Math.max(0, Number(shippingFee)) : 0,
         deliveryEstimate: deliveryEstimate.trim().slice(0, 80) || '2-4 business days',
@@ -1250,6 +1257,10 @@ export const SellerDashboardPage: React.FC = () => {
   };
 
   const toggleProductStatus = async (p: Product) => {
+    if (!hasSellerRole || mySellerStore?.status !== 'approved' || mySellerStore?.isBlocked) {
+      showToast('Only Admin-approved, active sellers can change product status.', 'error');
+      return;
+    }
     try {
       const nextStatus: Product['status'] = p.status === 'active' ? 'draft' : 'active';
       const updated = { ...p, status: nextStatus, updatedAt: new Date().toISOString() };
@@ -1471,36 +1482,66 @@ export const SellerDashboardPage: React.FC = () => {
     try {
       const nowIso = new Date().toISOString();
       const netAmt = Math.max(0, Math.round((Number(order.sellerNetAmount) || 0) * 100) / 100);
-      const shouldCredit = !order.sellerWalletCredited && netAmt > 0 && Boolean(order.sellerOwnerId);
-      const batch = writeBatch(db);
-      const soUpdate: Record<string, unknown> = {
-        paymentStatus: 'paid',
-        updatedAt: nowIso,
-      };
-      if (shouldCredit) {
-        soUpdate.sellerWalletCredited = true;
-        soUpdate.sellerWalletCreditedAt = nowIso;
-        batch.update(doc(db, 'users', order.sellerOwnerId), {
-          sellerWalletBalance: increment(netAmt),
-          lastCreditedSellerOrderId: order.id,
+      const subRef = doc(db, 'sellerOrders', order.id);
+      const userRef = order.sellerOwnerId ? doc(db, 'users', order.sellerOwnerId) : null;
+      const earnTxId = `WTX-EARN-${order.id}`;
+      const earnTxRef = doc(db, 'wallet_transactions', earnTxId);
+      let didCredit = false;
+
+      await runTransaction(db, async (tx) => {
+        const snaps = userRef
+          ? await Promise.all([tx.get(subRef), tx.get(earnTxRef), tx.get(userRef)])
+          : await Promise.all([tx.get(subRef), tx.get(earnTxRef)]);
+        const soSnap = snaps[0];
+        const txSnap = snaps[1];
+        const uSnap = userRef ? snaps[2] : null;
+        if (!soSnap.exists()) throw new Error('Order not found.');
+        const latestSo = soSnap.data() as SellerOrder;
+        const canCredit =
+          !latestSo.sellerWalletCredited &&
+          !txSnap.exists() &&
+          netAmt > 0 &&
+          Boolean(userRef && uSnap && uSnap.exists());
+
+        const soUpdate: Record<string, unknown> = {
+          paymentStatus: 'paid',
           updatedAt: nowIso,
-        });
-        batch.set(doc(db, 'wallet_transactions', `WTX-EARN-${order.id}`), {
-          id: `WTX-EARN-${order.id}`,
-          sellerOrderId: order.id,
-          orderId: order.orderId,
-          userId: order.sellerOwnerId,
-          walletType: 'seller',
-          type: 'seller_earning',
-          amount: netAmt,
-          method: 'cod',
-          note: `COD payment received for order #${order.orderId}`,
-          status: 'completed',
-          createdAt: nowIso,
-        });
-      }
-      batch.update(doc(db, 'sellerOrders', order.id), soUpdate);
-      await batch.commit();
+        };
+        if (canCredit && userRef && uSnap && uSnap.exists()) {
+          const prevBal = getSellerWalletBalance(uSnap.data());
+          const nextBal = Math.round((prevBal + netAmt) * 100) / 100;
+          soUpdate.sellerWalletCredited = true;
+          soUpdate.sellerWalletCreditedAt = nowIso;
+          soUpdate.settlementStatus = 'credited';
+          tx.update(userRef, {
+            sellerWalletBalance: nextBal,
+            lastCreditedSellerOrderId: order.id,
+            updatedAt: nowIso,
+          });
+          tx.set(
+            earnTxRef,
+            buildWalletLedgerEntry({
+              id: earnTxId,
+              userId: order.sellerOwnerId,
+              walletType: 'seller',
+              type: 'seller_earning',
+              amount: netAmt,
+              previousBalance: prevBal,
+              newBalance: nextBal,
+              orderId: order.orderId,
+              sellerOrderId: order.id,
+              relatedId: order.orderId,
+              method: 'cod',
+              note: `COD payment received for order #${order.orderId}`,
+              status: 'completed',
+              createdAt: nowIso,
+            }),
+          );
+          didCredit = true;
+        }
+        tx.update(subRef, soUpdate);
+      });
+      const shouldCredit = didCredit;
 
       setSellerOrders((prev) =>
         prev.map((o) =>
@@ -1676,8 +1717,8 @@ export const SellerDashboardPage: React.FC = () => {
           }
 
           tx.update(userRef, {
-            sellerWalletBalance: currentSellerBal - amt,
-            sellerHeldBalance: currentSellerHeld + amt,
+            sellerWalletBalance: Math.max(0, Math.round((currentSellerBal - amt) * 100) / 100),
+            sellerHeldBalance: Math.round((currentSellerHeld + amt) * 100) / 100,
             updatedAt: now,
           });
           tx.set(payoutRef, req);
@@ -3824,7 +3865,7 @@ export const SellerDashboardPage: React.FC = () => {
                           else if (payoutMethod === 'easypaisa') setEasypaisaNumber(val);
                           else setIbanOrAccount(val);
                         }}
-                        placeholder={payoutMethod === 'bank' ? 'IBAN / Account #' : '03XX-XXXXXXX'}
+                        placeholder={payoutMethod === 'bank' ? 'IBAN / Account #' : '+92 3XX-XXXXXXX'}
                         className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm font-mono"
                       />
                     </div>
@@ -3839,7 +3880,7 @@ export const SellerDashboardPage: React.FC = () => {
                         required
                         value={bankName}
                         onChange={(e) => setBankName(e.target.value)}
-                        placeholder="e.g. Meezan Bank / HBL"
+                        placeholder="e.g. HSBC, Chase, Emirates NBD, Meezan Bank"
                         className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm"
                       />
                     </div>
@@ -4090,7 +4131,7 @@ export const SellerDashboardPage: React.FC = () => {
                           type="text"
                           value={jazzcashNumber}
                           onChange={(e) => setJazzcashNumber(e.target.value)}
-                          placeholder="03XX-XXXXXXX"
+                          placeholder="+92 3XX-XXXXXXX"
                           className="w-full h-9 px-3 rounded-xl border border-[#E5EAF2] text-xs font-mono outline-none focus:border-[#0964D8]"
                         />
                       </div>
@@ -4110,7 +4151,7 @@ export const SellerDashboardPage: React.FC = () => {
                           type="text"
                           value={easypaisaNumber}
                           onChange={(e) => setEasypaisaNumber(e.target.value)}
-                          placeholder="03XX-XXXXXXX"
+                          placeholder="+92 3XX-XXXXXXX"
                           className="w-full h-9 px-3 rounded-xl border border-[#E5EAF2] text-xs font-mono outline-none focus:border-[#0964D8]"
                         />
                       </div>
@@ -4125,7 +4166,7 @@ export const SellerDashboardPage: React.FC = () => {
                           type="text"
                           value={bankName}
                           onChange={(e) => setBankName(e.target.value)}
-                          placeholder="Bank name (e.g. Meezan Bank)"
+                          placeholder="Bank name (e.g. HSBC, Chase, Meezan)"
                           className="w-full h-9 px-3 rounded-xl border border-[#E5EAF2] text-xs outline-none focus:border-[#0964D8]"
                         />
                         <input
@@ -4139,7 +4180,7 @@ export const SellerDashboardPage: React.FC = () => {
                           type="text"
                           value={ibanOrAccount}
                           onChange={(e) => setIbanOrAccount(e.target.value)}
-                          placeholder="PKXX XXXX XXXX XXXX"
+                          placeholder="IBAN / Account Number (e.g. GB29 / US / PKXX...)"
                           className="w-full h-9 px-3 rounded-xl border border-[#E5EAF2] text-xs font-mono outline-none focus:border-[#0964D8]"
                         />
                       </div>

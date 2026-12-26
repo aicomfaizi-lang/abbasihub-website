@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CloudOff,
@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getMainProductImage } from '../lib/productImages';
 import {
@@ -34,6 +35,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; customLink?: string
   compact = false,
   customLink = '',
 }) => {
+  const { websiteName } = useSiteConfig();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
@@ -87,7 +89,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; customLink?: string
           <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl text-slate-900 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-base">
-                {isIOS ? 'Install on iPhone / iPad' : 'Install ABBASIHUB App'}
+                {isIOS ? 'Install on iPhone / iPad' : `Install ${websiteName} App`}
               </h3>
               <button
                 type="button"
@@ -102,13 +104,13 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; customLink?: string
               <p className="text-xs text-slate-600 leading-relaxed">
                 1. Tap the <strong>Share</strong> button in your Safari toolbar.<br />
                 2. Scroll down and tap <strong>Add to Home Screen</strong>.<br />
-                3. Launch <strong>ABBASIHUB</strong> full-screen anytime.
+                3. Launch <strong>{websiteName}</strong> full-screen anytime.
               </p>
             ) : (
               <p className="text-xs text-slate-600 leading-relaxed">
                 1. Open your browser menu (<strong>⋮</strong> or <strong>Install icon</strong> in the address bar).<br />
                 2. Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.<br />
-                3. Enjoy the fast, full-screen <strong>ABBASIHUB</strong> app on your device.
+                3. Enjoy the fast, full-screen <strong>{websiteName}</strong> app on your device.
               </p>
             )}
             <button
@@ -126,44 +128,92 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; customLink?: string
 };
 
 export const OnlineStatusDot: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const { networkStatus } = useMarketplace();
-  const online = networkStatus !== 'offline';
-
-  return (
-    <span
-      role="status"
-      aria-label={online ? 'Online' : 'Offline'}
-      title={online ? 'Online' : 'Offline'}
-      data-no-translate="true"
-      className={`inline-block w-2 h-2 rounded-full shrink-0 pointer-events-none transition-colors ${
-        online ? 'bg-emerald-500' : 'bg-slate-400'
-      } ${className}`}
-    />
-  );
-};
-
-export const OfflineStatusBanner: React.FC = () => {
   const { networkStatus, openOfflineCenter } = useMarketplace();
-  if (networkStatus !== 'offline') return null;
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const isOffline = networkStatus === 'offline';
+  const isSyncing = networkStatus === 'syncing';
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-20 left-4 z-40 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-900/95 text-white border border-slate-700/80 shadow-lg px-3 py-2 flex items-center gap-2.5 text-xs backdrop-blur-xs"
-    >
-      <CloudOff className="w-4 h-4 text-amber-400 shrink-0" />
-      <span className="font-medium truncate">Offline Mode — Cached interface active</span>
+    <div ref={rootRef} data-no-translate="true" className={`relative inline-flex items-center shrink-0 ${className}`}>
       <button
         type="button"
-        onClick={openOfflineCenter}
-        className="shrink-0 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-label={isOffline ? 'Offline — Tap for status' : isSyncing ? 'Syncing' : 'Online — Tap for status'}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={isOffline ? 'Offline' : isSyncing ? 'Syncing...' : 'Online'}
+        className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-slate-100/80 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B5ED7]/40"
       >
-        Offline Center
+        <span
+          className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 transition-colors ${
+            isOffline ? 'bg-red-500' : 'bg-emerald-500'
+          } ${isSyncing ? 'animate-pulse' : ''}`}
+        />
       </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Connection status"
+          className="absolute end-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-slate-200 shadow-lg p-3 z-50 text-slate-900 space-y-2.5"
+        >
+          <div className="flex items-center gap-2">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                isOffline ? 'bg-red-500' : 'bg-emerald-500'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold leading-tight text-slate-900">
+                {isOffline ? 'Offline' : isSyncing ? 'Syncing...' : 'Online'}
+              </div>
+              <div className="text-[11px] leading-tight text-slate-500 mt-0.5">
+                {isOffline ? 'No internet connection' : 'Connected to internet'}
+              </div>
+            </div>
+          </div>
+
+          {isOffline && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                openOfflineCenter();
+              }}
+              className="w-full h-8 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <CloudOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Offline Center</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };
+
+export const OfflineStatusBanner: React.FC = () => null;
 
 export const OfflineDownloadModal: React.FC = () => {
   const {
@@ -177,6 +227,7 @@ export const OfflineDownloadModal: React.FC = () => {
     triggerManualSync,
     showToast,
   } = useMarketplace();
+  const { websiteName } = useSiteConfig();
 
   const [packs, setPacks] = useState<OfflineDownloadPack[]>([]);
   const [queue, setQueue] = useState<SyncQueueItem[]>([]);
@@ -321,7 +372,7 @@ export const OfflineDownloadModal: React.FC = () => {
                 Offline Center &amp; App Install
               </h2>
               <p className="text-[11px] text-slate-500">
-                Save ABBASIHUB content on your device for reliable offline browsing.
+                Save {websiteName} content on your device for reliable offline browsing.
               </p>
             </div>
           </div>

@@ -87,6 +87,10 @@ export const AccountPage: React.FC = () => {
     firebaseUser,
     userProfile,
     isAdmin,
+    hasSellerRole,
+    sellerStatus,
+    isDualRole,
+    switchMode,
     wishlist,
     loginWithGoogle,
     logout,
@@ -695,6 +699,31 @@ export const AccountPage: React.FC = () => {
       onClick: () => navigate('support'),
     },
     {
+      id: 'seller-switch',
+      title: hasSellerRole
+        ? 'Switch to Seller Mode'
+        : sellerStatus === 'pending'
+          ? 'Seller Application Pending'
+          : sellerStatus === 'rejected'
+            ? 'Seller Application Rejected'
+            : 'Become a Seller',
+      subtitle: hasSellerRole
+        ? 'Open Seller Dashboard, products & orders'
+        : sellerStatus === 'pending'
+          ? 'Awaiting Admin approval — view status'
+          : sellerStatus === 'rejected'
+            ? 'Review Admin feedback & re-apply'
+            : 'Apply to open your store on ABBASIHUB',
+      icon: Store,
+      onClick: () => {
+        if (hasSellerRole) {
+          switchMode('seller');
+        } else {
+          navigate('seller-onboarding');
+        }
+      },
+    },
+    {
       id: 'settings',
       title: 'Settings',
       subtitle: 'Country, currency, language & appearance',
@@ -730,7 +759,7 @@ export const AccountPage: React.FC = () => {
                   {userProfile?.displayName || firebaseUser.displayName || 'ABBASIHUB Buyer'}
                 </h1>
                 <span className="px-2 py-0.5 rounded-md bg-blue-50 text-[#0B5ED7] text-[10px] font-extrabold uppercase tracking-wide">
-                  BUYER ACCOUNT
+                  {isDualRole ? 'BUYER & SELLER ACCOUNT' : 'BUYER ACCOUNT'}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 truncate mt-0.5">{firebaseUser.email}</p>

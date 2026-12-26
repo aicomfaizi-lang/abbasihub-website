@@ -35,16 +35,26 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
-import { auth, db, isSuperAdminEmail } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { notifyAdminNewSellerRequest } from '../lib/sellerNotifications';
-import { resolvePrimaryRole } from '../lib/roleRouting';
+import { resolveSellerVisibility } from '../lib/roleRouting';
+import {
+  formatPhoneForDisplay,
+  shouldConfirmPhoneOverwrite,
+  toInternationalPhone,
+  validateAccountOrCheckoutPhone,
+} from '../lib/phoneValidation';
+import { PhoneNumberInput } from '../components/PhoneNumberInput';
 import { cleanPlainString, compressImageToDataUrl } from '../lib/imageCompress';
 import {
-  TOP_30_COUNTRIES,
-  findCountryData,
-  getCitiesForCountryAndProvince,
+  findCountryDataExact,
+  getCountryAddressPlaceholder,
+  getCountryIbanPlaceholder,
+  getCountryIdMeta,
   getProvincesForCountry,
 } from '../data/worldLocations';
+import { COUNTRIES } from '../data/localization';
+import { InternationalLocationFields } from '../components/InternationalLocationFields';
 import { SellerRequest, SellerStore, UserProfile } from '../types/marketplace';
 
 type AuthTab = 'signup' | 'signin';
@@ -146,16 +156,20 @@ export const SellerOnboardingPage: React.FC = () => {
     loginWithGoogle,
     logout,
     switchMode,
+    country: activeSiteCountry,
     updateSellerLocal,
     navigate,
     showToast,
   } = useMarketplace();
   const { config } = useSiteConfig();
+  const defaultCountryName =
+    COUNTRIES.find((c) => c.code === activeSiteCountry)?.name || 'United States';
 
   // ---------------- STEP 1: AUTH STATE ----------------
   const [authTab, setAuthTab] = useState<AuthTab>('signin');
   const [signUpUsername, setSignUpUsername] = useState('');
   const [signUpEmail, setSignUpEmail] = useState('');
+  const [signUpPhone, setSignUpPhone] = useState('');
   const [signUpPass, setSignUpPass] = useState('');
   const [signUpConfirm, setSignUpConfirm] = useState('');
   const [showSignUpPass, setShowSignUpPass] = useState(false);
@@ -184,9 +198,9 @@ export const SellerOnboardingPage: React.FC = () => {
   const [storeName, setStoreName] = useState('');
   const [storeSlug, setStoreSlug] = useState('');
   const [storeCategory, setStoreCategory] = useState(categories[0]?.name || 'Electronics');
-  const [country, setCountry] = useState('Pakistan');
-  const [province, setProvince] = useState('Islamabad Capital Territory (ICT)');
-  const [city, setCity] = useState('Islamabad');
+  const [country, setCountry] = useState(defaultCountryName);
+  const [province, setProvince] = useState(() => getProvincesForCountry(defaultCountryName)[0]?.name || '');
+  const [city, setCity] = useState(() => getProvincesForCountry(defaultCountryName)[0]?.cities[0] || '');
   const [tagline, setTagline] = useState('');
   const [description, setDescription] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
@@ -200,16 +214,18 @@ export const SellerOnboardingPage: React.FC = () => {
   const [cnicBackUrl, setCnicBackUrl] = useState('');
   const [businessAddress, setBusinessAddress] = useState('');
 
-  const [bankName, setBankName] = useState('HBL / Meezan Bank');
+  const [bankName, setBankName] = useState('');
   const [accountTitle, setAccountTitle] = useState('');
   const [ibanOrAccount, setIbanOrAccount] = useState('');
   const [jazzCashEasypaisa, setJazzCashEasypaisa] = useState('');
+  const [confirmPhoneUpdate, setConfirmPhoneUpdate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     let active = true;
     if (firebaseUser) {
-      setFullName((prev) => prev || firebaseUser.displayName || '');
+      setFullName((prev) => prev || userProfile?.displayName || firebaseUser.displayName || '');
+      setPhone((prev) => prev || toInternationalPhone(userProfile?.phone) || '');
       setCheckingRequest(true);
       void (async () => {
         try {
@@ -239,12 +255,13 @@ export const SellerOnboardingPage: React.FC = () => {
       setExistingRequest(null);
       setConfirmedAccount(false);
       setSubmittedSuccess(false);
+      setConfirmPhoneUpdate(false);
       setCheckingRequest(false);
     }
     return () => {
       active = false;
     };
-  }, [firebaseUser]);
+  }, [firebaseUser, userProfile?.displayName, userProfile?.phone]);
 
   // ---------------- AUTH HANDLERS ----------------
   const handleSignUp = async (e: React.FormEvent) => {
@@ -253,6 +270,11 @@ export const SellerOnboardingPage: React.FC = () => {
     setAuthSuccess('');
     if (!signUpUsername.trim()) {
       setAuthError('Username is required.');
+      return;
+    }
+    const step1PhoneCheck = validateAccountOrCheckoutPhone(signUpPhone, null, { required: false });
+    if (signUpPhone.trim() && !step1PhoneCheck.valid) {
+      setAuthError(step1PhoneCheck.error || 'Please enter a valid phone number.');
       return;
     }
     if (signUpPass.length < 6) {
@@ -272,7 +294,9 @@ export const SellerOnboardingPage: React.FC = () => {
         uid: cred.user.uid,
         displayName: signUpUsername.trim().slice(0, 120),
         email: signUpEmail.trim().toLowerCase().slice(0, 180),
-        role: 'seller',
+        phone: step1PhoneCheck.normalized.slice(0, 32),
+        role: 'buyer',
+        roles: ['buyer'],
         isSeller: false,
         sellerStatus: 'none',
         pendingSeller: false,
@@ -288,23 +312,24 @@ export const SellerOnboardingPage: React.FC = () => {
         sellerEmail: signUpEmail.trim().toLowerCase(),
         source: 'onboarding_signup',
       });
-      // Sign out immediately so seller signs in cleanly into the application form
-      await signOut(auth);
-      setSignInEmail(signUpEmail.trim());
-      setSignInPass('');
+      // Unified One Account flow: keep the new user signed in and advance straight to Step 2
+      if (step1PhoneCheck.normalized) {
+        setPhone((prev) => prev || step1PhoneCheck.normalized);
+      }
       setSignUpPass('');
       setSignUpConfirm('');
-      setAuthTab('signin');
-      setAuthSuccess('Seller Account Created, Please Sign In');
-      showToast('Seller Account Created, Please Sign In', 'success');
+      setConfirmedAccount(true);
+      showToast('Account created! Complete your Seller application below.', 'success');
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/email-already-in-use') {
-        setAuthError('This email is already registered. Please sign in.');
+        setAuthError('This email is already registered. Please sign in to apply with your existing account.');
+        setAuthTab('signin');
+        setSignInEmail(signUpEmail.trim());
       } else if (code === 'auth/invalid-email') {
         setAuthError('Please enter a valid email address.');
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Could not create seller account.');
+        setAuthError(err instanceof Error ? err.message : 'Could not create account.');
       }
     } finally {
       setAuthLoading(false);
@@ -321,40 +346,31 @@ export const SellerOnboardingPage: React.FC = () => {
       return;
     }
     if (!identifier.includes('@')) {
-      setAuthError('Please sign in with the email address linked to your seller account.');
+      setAuthError('Please sign in with the email address linked to your account.');
       return;
     }
     setAuthLoading(true);
     try {
       const cred = await signInWithEmailAndPassword(auth, identifier, signInPass);
       const user = cred.user;
-      const [tokenResult, uSnap, aSnap] = await Promise.all([
-        user.getIdTokenResult().catch(() => null),
-        getDoc(doc(db, 'users', user.uid)).catch(() => null),
-        getDoc(doc(db, 'admins', user.uid)).catch(() => null),
-      ]);
+      const uSnap = await getDoc(doc(db, 'users', user.uid)).catch(() => null);
       const prof = uSnap && uSnap.exists() ? (uSnap.data() as UserProfile) : null;
-      const aData = aSnap && aSnap.exists() ? (aSnap.data() as { active?: boolean }) : null;
-      const primary = resolvePrimaryRole({
-        hasSuperAdminClaim: tokenResult?.claims?.super_admin === true,
-        hasAdminClaim: tokenResult?.claims?.admin === true,
-        isAdminDoc: Boolean(aData && aData.active !== false),
-        isKnownSuperAdminEmail: isSuperAdminEmail(user.email),
-        profileRole: prof?.role || null,
-        profileRoles: prof?.roles || null,
+      const visibility = resolveSellerVisibility({
         isSeller: prof?.isSeller,
         sellerStatus: prof?.sellerStatus,
         pendingSeller: prof?.pendingSeller,
+        profileRole: prof?.role || null,
+        profileRoles: prof?.roles || null,
       });
-      if (primary === 'buyer') {
-        await signOut(auth);
-        const msg =
-          'This email is registered as a Buyer. Use Buyer Login or use a different email for Seller.';
-        setAuthError(msg);
-        showToast(msg, 'error');
-        return;
+
+      if (visibility.isSellerApproved) {
+        showToast('Welcome back! Redirecting to your Seller Dashboard.', 'success');
+        switchMode('seller');
+      } else {
+        // Existing buyers proceed directly to Step 2 Seller Application without error or logout
+        setConfirmedAccount(true);
+        showToast('Signed in! Complete your Seller application below.', 'success');
       }
-      showToast('Signed in successfully!', 'success');
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
@@ -396,33 +412,19 @@ export const SellerOnboardingPage: React.FC = () => {
     }
   };
 
-  const selectedCountryData = findCountryData(country);
   const availableProvinces = getProvincesForCountry(country);
-  const availableCities = getCitiesForCountryAndProvince(country, province);
-
-  const handleCountryChange = (nextCountryName: string) => {
-    setCountry(nextCountryName);
-    const provs = getProvincesForCountry(nextCountryName);
-    if (provs.length > 0) {
-      setProvince(provs[0].name);
-      setCity(provs[0].cities[0] || '');
-    } else {
-      setProvince('');
-      const directCities = getCitiesForCountryAndProvince(nextCountryName, '');
-      setCity(directCities[0] || '');
-    }
-  };
-
-  const handleProvinceChange = (nextProvinceName: string) => {
-    setProvince(nextProvinceName);
-    const nextCities = getCitiesForCountryAndProvince(country, nextProvinceName);
-    setCity(nextCities[0] || '');
-  };
+  const idMeta = getCountryIdMeta(country);
+  const isPakistanSeller = findCountryDataExact(country)?.code === 'PK';
 
   // ---------------- SELLER FORM SUBMIT ----------------
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser) return;
+    if (hasSellerRole || sellerStatus === 'approved') {
+      showToast('Your seller store is already approved.', 'info');
+      switchMode('seller');
+      return;
+    }
     if (
       !storeName.trim() ||
       !fullName.trim() ||
@@ -439,6 +441,19 @@ export const SellerOnboardingPage: React.FC = () => {
       showToast('Store name must be at least 2 characters.', 'error');
       return;
     }
+    const phoneCheck = validateAccountOrCheckoutPhone(phone, country);
+    if (!phoneCheck.valid) {
+      showToast(phoneCheck.error || 'Please enter a valid phone number.', 'error');
+      return;
+    }
+    const needsPhoneConfirmation = shouldConfirmPhoneOverwrite(
+      userProfile?.phone,
+      phoneCheck.normalized,
+    );
+    if (needsPhoneConfirmation && !confirmPhoneUpdate) {
+      showToast('Please confirm updating your existing saved phone number before submitting.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
       const nowIso = new Date().toISOString();
@@ -448,7 +463,26 @@ export const SellerOnboardingPage: React.FC = () => {
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/(^-|-$)/g, '') || `store-${firebaseUser.uid.slice(0, 6)}`;
       const reqId = `REQ-${firebaseUser.uid.slice(0, 10)}-${Date.now().toString().slice(-5)}`;
-      const sellerId = `seller-${firebaseUser.uid.slice(0, 12)}`;
+
+      // Preserve existing sellerId if this user already owns a seller storefront doc
+      const existingStoresSnap = await getDocs(
+        query(collection(db, 'sellers'), where('ownerId', '==', firebaseUser.uid), limit(5)),
+      ).catch(() => null);
+      const existingStores = existingStoresSnap
+        ? existingStoresSnap.docs.map((d) => d.data() as SellerStore)
+        : [];
+      const approvedExisting = existingStores.find((s) => s.status === 'approved');
+      if (approvedExisting) {
+        showToast('Your existing seller store is already approved.', 'info');
+        updateSellerLocal(approvedExisting);
+        switchMode('seller');
+        return;
+      }
+      const preservedStore = existingStores[0] || null;
+      const sellerId =
+        preservedStore?.sellerId ||
+        userProfile?.sellerId ||
+        `seller-${firebaseUser.uid.slice(0, 12)}`;
 
       const cleanLogo = cleanPlainString(logoUrl);
       const cleanBanner = cleanPlainString(bannerUrl);
@@ -471,13 +505,13 @@ export const SellerOnboardingPage: React.FC = () => {
           ...(province.trim() ? { province: cleanPlainString(province) } : {}),
           city: cleanPlainString(city),
           tagline: cleanPlainString(tagline) || 'Independent Seller on ABBASIHUB',
-          description: cleanPlainString(description) || 'Quality products delivered nationwide.',
+          description: cleanPlainString(description) || 'Quality products delivered worldwide.',
           logo: cleanLogo,
           banner: cleanBanner,
         },
         verification: {
           fullName: cleanPlainString(fullName),
-          phone: cleanPlainString(phone),
+          phone: cleanPlainString(phoneCheck.normalized),
           businessName: cleanPlainString(businessName) || cleanPlainString(storeName),
           country: cleanPlainString(country),
           ...(province.trim() ? { province: cleanPlainString(province) } : {}),
@@ -504,37 +538,43 @@ export const SellerOnboardingPage: React.FC = () => {
         storeName: storeName.trim().slice(0, 120),
         slug,
         tagline: (tagline.trim() || 'Independent Seller on ABBASIHUB').slice(0, 180),
-        description: (description.trim() || 'Quality products delivered nationwide.').slice(0, 1000),
+        description: (description.trim() || 'Quality products delivered worldwide.').slice(0, 1000),
         city: cleanPlainString(city).slice(0, 80),
         ...(province.trim() ? { province: cleanPlainString(province).slice(0, 80) } : {}),
-        country: (cleanPlainString(country) || 'Pakistan').slice(0, 60),
-        logoColor: 'bg-[#0B5ED7]',
-        bannerStyle: 'from-[#0A3A82] via-[#0B5ED7] to-[#3B82F6]',
+        country: (cleanPlainString(country) || defaultCountryName).slice(0, 60),
+        logoColor: preservedStore?.logoColor || 'bg-[#0B5ED7]',
+        bannerStyle: preservedStore?.bannerStyle || 'from-[#0A3A82] via-[#0B5ED7] to-[#3B82F6]',
         logo: cleanLogo.slice(0, 300000),
         banner: cleanBanner.slice(0, 300000),
         status: 'pending',
-        rating: 5.0,
-        reviewCount: 0,
-        totalProducts: 0,
-        totalSales: 0,
-        commissionRate: 10,
-        followersCount: 0,
-        policies: '7-day easy replacement policy.',
-        createdAt: nowIso,
+        rating: preservedStore?.rating ?? 0,
+        reviewCount: preservedStore?.reviewCount ?? 0,
+        totalProducts: preservedStore?.totalProducts ?? 0,
+        totalSales: preservedStore?.totalSales ?? 0,
+        commissionRate: preservedStore?.commissionRate ?? 10,
+        followersCount: preservedStore?.followersCount ?? 0,
+        policies: preservedStore?.policies || '7-day easy replacement policy.',
+        createdAt: preservedStore?.createdAt || nowIso,
         updatedAt: nowIso,
       };
 
       await setDoc(doc(db, 'seller_requests', reqId), requestDoc);
-      // Keep strict single role 'seller' while Admin reviews verification details
+      // Unified One Account model: retain Buyer role & wallets while Admin reviews seller profile
       await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        role: 'seller',
+        role: 'buyer',
         pendingSeller: true,
         isSeller: false,
         sellerStatus: 'pending',
         updatedAt: nowIso,
       }).catch(() => {});
-      // Also write pending storefront doc cleanly if allowed
-      await setDoc(doc(db, 'sellers', sellerId), publicStore).catch(() => {});
+      if ((!userProfile?.phone || (needsPhoneConfirmation && confirmPhoneUpdate)) && phoneCheck.normalized) {
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          phone: phoneCheck.normalized.slice(0, 32),
+          updatedAt: nowIso,
+        }).catch(() => {});
+      }
+      // Write pending storefront doc cleanly without creating duplicate stores
+      await setDoc(doc(db, 'sellers', sellerId), publicStore, { merge: true }).catch(() => {});
 
       void notifyAdminNewSellerRequest({
         uid: firebaseUser.uid,
@@ -645,6 +685,14 @@ export const SellerOnboardingPage: React.FC = () => {
                   className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
                 />
               </div>
+              <PhoneNumberInput
+                id="seller-signup-phone"
+                label="Phone Number (Optional)"
+                value={signUpPhone}
+                onChange={setSignUpPhone}
+                required={false}
+                compact
+              />
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Password *</label>
                 <div className="relative">
@@ -832,10 +880,10 @@ export const SellerOnboardingPage: React.FC = () => {
   // =========================================================================
   const isApprovedSeller = hasSellerRole;
 
-  if (submittedSuccess || existingRequest || isApprovedSeller) {
+  if (submittedSuccess || existingRequest || isApprovedSeller || sellerStatus === 'rejected') {
     const status = isApprovedSeller
       ? 'approved'
-      : existingRequest?.status || (sellerStatus === 'pending' ? 'pending' : 'pending');
+      : existingRequest?.status || (sellerStatus === 'rejected' ? 'rejected' : 'pending');
     return (
       <div className="max-w-2xl mx-auto px-4 py-12">
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-4">
@@ -916,9 +964,9 @@ export const SellerOnboardingPage: React.FC = () => {
                   setStoreName('');
                   setStoreSlug('');
                   setStoreCategory(categories[0]?.name || 'Electronics');
-                  setCountry('Pakistan');
-                  setProvince('Islamabad Capital Territory (ICT)');
-                  setCity('Islamabad');
+                  setCountry(defaultCountryName);
+                  setProvince(getProvincesForCountry(defaultCountryName)[0]?.name || '');
+                  setCity(getProvincesForCountry(defaultCountryName)[0]?.cities[0] || '');
                   setTagline('');
                   setDescription('');
                   setLogoUrl('');
@@ -930,7 +978,7 @@ export const SellerOnboardingPage: React.FC = () => {
                   setCnicFrontUrl('');
                   setCnicBackUrl('');
                   setBusinessAddress('');
-                  setBankName('HBL / Meezan Bank');
+                  setBankName('');
                   setAccountTitle('');
                   setIbanOrAccount('');
                   setJazzCashEasypaisa('');
@@ -1140,14 +1188,30 @@ export const SellerOnboardingPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Phone *</label>
-              <input
-                required
+              <PhoneNumberInput
+                id="seller-onboard-phone"
+                label="Phone Number *"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="03XX-XXXXXXX"
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
+                onChange={(val) => {
+                  setPhone(val);
+                  setConfirmPhoneUpdate(false);
+                }}
+                required
+                compact
               />
+              {shouldConfirmPhoneOverwrite(userProfile?.phone, phone) && (
+                <label className="mt-1.5 flex items-start gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={confirmPhoneUpdate}
+                    onChange={(e) => setConfirmPhoneUpdate(e.target.checked)}
+                    className="mt-0.5 accent-[#0B5ED7]"
+                  />
+                  <span>
+                    Confirm updating your saved account phone ({formatPhoneForDisplay(userProfile?.phone)}) to this new number.
+                  </span>
+                </label>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Registered Business Name</label>
@@ -1158,72 +1222,29 @@ export const SellerOnboardingPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">CNIC Number</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">{idMeta.fieldLabel}</label>
               <input
                 value={cnicNumber}
                 onChange={(e) => setCnicNumber(e.target.value)}
-                placeholder="XXXXX-XXXXXXX-X"
+                placeholder={idMeta.placeholder}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Country * (Top 30 Countries)
-              </label>
-              <select
-                required
-                value={country}
-                onChange={(e) => handleCountryChange(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm bg-white outline-none focus:border-[#0B5ED7]"
-              >
-                {TOP_30_COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.name}>
-                    {c.flag} {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {availableProvinces.length > 0 && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {selectedCountryData.provinceLabel || 'Province / State'} *
-                </label>
-                <select
-                  required
-                  value={province}
-                  onChange={(e) => handleProvinceChange(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm bg-white outline-none focus:border-[#0B5ED7]"
-                >
-                  {availableProvinces.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className={availableProvinces.length > 0 ? 'sm:col-span-2' : ''}>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                City * ({availableProvinces.length > 0 ? province : country})
-              </label>
-              <select
-                required
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm bg-white outline-none focus:border-[#0B5ED7]"
-              >
-                {availableCities.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <InternationalLocationFields
+              required
+              idPrefix="seller-onboard"
+              country={country}
+              province={province}
+              city={city}
+              onChange={(next) => {
+                setCountry(next.country);
+                setProvince(next.province);
+                setCity(next.city);
+              }}
+            />
 
             <PhotoUploadField
-              label="CNIC Front Photo"
+              label={idMeta.frontLabel}
               value={cnicFrontUrl}
               folder="cnic_front"
               uid={firebaseUser.uid}
@@ -1231,7 +1252,7 @@ export const SellerOnboardingPage: React.FC = () => {
               onError={(msg) => showToast(msg, 'error')}
             />
             <PhotoUploadField
-              label="CNIC Back Photo"
+              label={idMeta.backLabel}
               value={cnicBackUrl}
               folder="cnic_back"
               uid={firebaseUser.uid}
@@ -1239,12 +1260,12 @@ export const SellerOnboardingPage: React.FC = () => {
               onError={(msg) => showToast(msg, 'error')}
             />
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Address *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Business Address *</label>
               <input
                 required
                 value={businessAddress}
                 onChange={(e) => setBusinessAddress(e.target.value)}
-                placeholder={`Shop / Street / Area (${city}, ${country})`}
+                placeholder={getCountryAddressPlaceholder(country)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
               />
             </div>
@@ -1265,6 +1286,7 @@ export const SellerOnboardingPage: React.FC = () => {
               <input
                 value={bankName}
                 onChange={(e) => setBankName(e.target.value)}
+                placeholder="e.g. HSBC, Chase, Emirates NBD, Meezan Bank"
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
               />
             </div>
@@ -1273,24 +1295,31 @@ export const SellerOnboardingPage: React.FC = () => {
               <input
                 value={accountTitle}
                 onChange={(e) => setAccountTitle(e.target.value)}
+                placeholder="Account holder legal name"
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Account Number / IBAN</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Account Number / IBAN / Routing</label>
               <input
                 value={ibanOrAccount}
                 onChange={(e) => setIbanOrAccount(e.target.value)}
-                placeholder="PKXX XXXX XXXX XXXX XXXX"
+                dir="ltr"
+                placeholder={getCountryIbanPlaceholder(country)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm font-mono outline-none focus:border-[#0B5ED7]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">JazzCash / Easypaisa Number</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {isPakistanSeller
+                  ? 'JazzCash / Easypaisa / Mobile Wallet'
+                  : 'Mobile Wallet / PayPal / Wise (Optional)'}
+              </label>
               <input
                 value={jazzCashEasypaisa}
                 onChange={(e) => setJazzCashEasypaisa(e.target.value)}
-                placeholder="03XX-XXXXXXX"
+                dir="ltr"
+                placeholder={isPakistanSeller ? '+923001234567' : 'email@paypal.com or wallet phone'}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
               />
             </div>

@@ -88,12 +88,14 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() <= 120
         && data.email is string && data.email.size() <= 180
         && data.role in ['buyer', 'pending_seller', 'seller', 'approved_seller', 'admin', 'super_admin']
-        && (!('roles' in data) || (data.roles is list && data.roles.size() <= 3))
+        && (!('roles' in data) || (data.roles is list && data.roles.size() <= 3 && data.roles.hasOnly(['buyer', 'seller', 'super_admin'])))
         && (!('isSeller' in data) || data.isSeller is bool)
-        && (!('sellerStatus' in data) || data.sellerStatus in ['none', 'pending', 'approved'])
+        && (!('sellerStatus' in data) || data.sellerStatus in ['none', 'pending', 'approved', 'rejected'])
         && (!('pendingSeller' in data) || data.pendingSeller is bool)
+        && (!('sellerId' in data) || isValidId(data.sellerId))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
         && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('province' in data) || (data.province is string && data.province.size() <= 80))
         && (!('address' in data) || (data.address is string && data.address.size() <= 300))
         && (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 20))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 300000))
@@ -119,6 +121,7 @@ service cloud.firestore {
         && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 180))
         && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
         && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('province' in data) || (data.province is string && data.province.size() <= 80))
         && (!('country' in data) || (data.country is string && data.country.size() <= 60))
         && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 32))
         && (!('logo' in data) || (data.logo is string && data.logo.size() <= 300000))
@@ -194,6 +197,11 @@ service cloud.firestore {
         && data.orderStatus in ['pending', 'placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'refund_requested', 'refunded']
         && data.grandTotal is number && data.grandTotal >= 0
         && (!('buyerWalletRefunded' in data) || data.buyerWalletRefunded is bool)
+        && (!('refundedAmount' in data) || (data.refundedAmount is number && data.refundedAmount >= 0))
+        && (!('codReconciled' in data) || data.codReconciled is bool)
+        && (!('codReconciledBy' in data) || (data.codReconciledBy is string && data.codReconciledBy.size() <= 180))
+        && (!('codReconciledAt' in data) || (data.codReconciledAt is string && data.codReconciledAt.size() <= 64))
+        && (!('codCollectionNote' in data) || (data.codCollectionNote is string && data.codCollectionNote.size() <= 400))
         && (!('confirmedSellerOrderId' in data) || isValidId(data.confirmedSellerOrderId))
         && (!('displayCurrency' in data) || (data.displayCurrency is string && data.displayCurrency.size() <= 12))
         && (!('displayAmount' in data) || (data.displayAmount is number && data.displayAmount >= 0))
@@ -216,6 +224,13 @@ service cloud.firestore {
         && (!('fulfillmentMode' in data) || data.fulfillmentMode in ['FBM', 'FBA'])
         && (!('sellerWalletCredited' in data) || data.sellerWalletCredited is bool)
         && (!('sellerWalletCreditedAt' in data) || (data.sellerWalletCreditedAt is string && data.sellerWalletCreditedAt.size() <= 64))
+        && (!('sellerWalletReversed' in data) || data.sellerWalletReversed is bool)
+        && (!('sellerWalletReversedAt' in data) || (data.sellerWalletReversedAt is string && data.sellerWalletReversedAt.size() <= 64))
+        && (!('reversalShortfall' in data) || (data.reversalShortfall is number && data.reversalShortfall >= 0))
+        && (!('settlementStatus' in data) || data.settlementStatus in ['pending_payment', 'pending_delivery', 'pending_cod_reconciliation', 'eligible', 'credited', 'reversed', 'cancelled', 'disputed'])
+        && (!('codReconciled' in data) || data.codReconciled is bool)
+        && (!('codReconciledBy' in data) || (data.codReconciledBy is string && data.codReconciledBy.size() <= 180))
+        && (!('codReconciledAt' in data) || (data.codReconciledAt is string && data.codReconciledAt.size() <= 64))
         && data.fulfillmentStatus in ['pending', 'placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'return_requested', 'refunded']
         && (!('courierName' in data) || (data.courierName is string && data.courierName.size() <= 80))
         && (!('trackingNumber' in data) || (data.trackingNumber is string && data.trackingNumber.size() <= 80));
@@ -314,6 +329,9 @@ service cloud.firestore {
         && (!('easypaisaNumber' in data) || (data.easypaisaNumber is string && data.easypaisaNumber.size() <= 40))
         && (!('paidVia' in data) || (data.paidVia is string && data.paidVia.size() <= 80))
         && (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64))
+        && (!('adminTid' in data) || (data.adminTid is string && data.adminTid.size() <= 128))
+        && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 450000))
+        && (!('processedBy' in data) || (data.processedBy is string && data.processedBy.size() <= 180))
         && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 400));
     }
 
@@ -354,6 +372,7 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() > 0 && data.phone.size() <= 32
         && data.addressLine is string && data.addressLine.size() > 0 && data.addressLine.size() <= 300
         && data.city is string && data.city.size() > 0 && data.city.size() <= 80
+        && (!('province' in data) || (data.province is string && data.province.size() <= 80))
         && (!('country' in data) || (data.country is string && data.country.size() <= 60))
         && (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 20))
         && (!('isDefault' in data) || data.isDefault is bool)
@@ -405,6 +424,7 @@ service cloud.firestore {
         && request.auth.uid == userId
         && incoming().uid == userId
         && (incoming().role in ['buyer', 'seller', 'pending_seller'] || isAdmin())
+        && (!('roles' in incoming()) || incoming().roles.hasOnly(['buyer']) || isAdmin())
         && (!('isSeller' in incoming()) || incoming().isSeller == false || isAdmin())
         && (!('sellerStatus' in incoming()) || incoming().sellerStatus in ['none', 'pending'] || isAdmin())
         && (!('buyerWalletBalance' in incoming()) || incoming().buyerWalletBalance == 0 || isAdmin())
@@ -417,13 +437,14 @@ service cloud.firestore {
           && (
             (
               incoming().role == existing().role
-              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'city', 'address', 'postalCode', 'photoURL', 'language', 'currency', 'country', 'pendingSeller', 'updatedAt'])
+              && (!('roles' in incoming()) || incoming().roles == existing().get('roles', ['buyer']))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'city', 'province', 'address', 'postalCode', 'photoURL', 'language', 'currency', 'country', 'pendingSeller', 'updatedAt'])
             )
             || (
-              // Seller or legacy buyer submitting seller onboarding keeps pending state only (never grants isSeller=true or approved)
+              // Unified buyer/applicant submitting or re-submitting seller onboarding keeps pending state only (never self-approves sellerStatus='approved' or grants isSeller=true / 'seller' role)
               existing().role in ['buyer', 'seller', 'pending_seller']
-              && incoming().role in ['seller', 'pending_seller']
-              && (incoming().role == existing().role || existing().role in ['buyer', 'pending_seller'])
+              && incoming().role in ['buyer', 'seller', 'pending_seller']
+              && (!('roles' in incoming()) || incoming().roles == existing().get('roles', ['buyer']) || incoming().roles.hasOnly(['buyer']))
               && incoming().get('isSeller', false) == false
               && incoming().get('sellerStatus', 'pending') == 'pending'
               && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'pendingSeller', 'isSeller', 'sellerStatus', 'updatedAt'])
@@ -497,7 +518,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().status == existing().status
           && incoming().get('commissionRate', -1) == existing().get('commissionRate', -1)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'tagline', 'description', 'city', 'country', 'whatsappNumber', 'logo', 'banner', 'logoColor', 'bannerStyle', 'policies', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'tagline', 'description', 'city', 'province', 'country', 'whatsappNumber', 'logo', 'banner', 'logoColor', 'bannerStyle', 'policies', 'updatedAt'])
         )
       );
       allow delete: if isAdmin() || (isSignedIn() && isValidId(sellerId) && resource != null && existing().get('ownerId', '') == request.auth.uid);
@@ -550,6 +571,10 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(reqId)
         && incoming().uid == request.auth.uid
         && incoming().status == 'pending'
+        && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('sellerStatus', 'none') != 'approved'
+        )
         && incoming().email is string
         && incoming().store is map
         && incoming().verification is map
@@ -604,6 +629,10 @@ service cloud.firestore {
         && (!('demoMode' in incoming()) || incoming().demoMode is bool)
         && (!('fbaEnabled' in incoming()) || incoming().fbaEnabled is bool)
         && (!('demoCatalogSeeded' in incoming()) || incoming().demoCatalogSeeded is bool)
+        && (!('siteName' in incoming()) || (incoming().siteName is string && incoming().siteName.size() >= 1 && incoming().siteName.size() <= 60))
+        && (!('tagline' in incoming()) || (incoming().tagline is string && incoming().tagline.size() <= 140))
+        && (!('paymentMethodLocks' in incoming()) || (incoming().paymentMethodLocks is map && incoming().paymentMethodLocks.size() <= 30))
+        && (!('paymentMethodLogos' in incoming()) || (incoming().paymentMethodLogos is map && incoming().paymentMethodLogos.size() <= 30))
         && (!('updatedBy' in incoming()) || (incoming().updatedBy is string && incoming().updatedBy.size() <= 180));
       allow delete: if isSuperAdmin() && isValidId(docId);
     }
@@ -684,6 +713,8 @@ service cloud.firestore {
           incoming().ownerId == request.auth.uid
           && exists(/databases/$(database)/documents/sellers/$(incoming().sellerId))
           && get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.get('ownerId', '') == request.auth.uid
+          && get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.get('status', 'pending') == 'approved'
+          && get(/databases/$(database)/documents/sellers/$(incoming().sellerId)).data.get('isBlocked', false) != true
           && (!('moderationStatus' in incoming()) || incoming().moderationStatus == 'pending')
           && incoming().get('isSponsored', false) == false
           && (
@@ -700,6 +731,10 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().sellerId == existing().sellerId
+          && exists(/databases/$(database)/documents/sellers/$(existing().sellerId))
+          && get(/databases/$(database)/documents/sellers/$(existing().sellerId)).data.get('ownerId', '') == request.auth.uid
+          && get(/databases/$(database)/documents/sellers/$(existing().sellerId)).data.get('status', 'pending') == 'approved'
+          && get(/databases/$(database)/documents/sellers/$(existing().sellerId)).data.get('isBlocked', false) != true
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'sku', 'categoryId', 'categoryName', 'brand', 'sellerName', 'price', 'previousPrice',
             'stock', 'status', 'imageUrl', 'images', 'visualKey', 'description', 'specifications',
@@ -846,7 +881,7 @@ service cloud.firestore {
           )
           && existing().fulfillmentStatus in ['shipped', 'out_for_delivery', 'delivered']
           && incoming().get('paymentStatus', '') == 'paid'
-          && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'sellerWalletCredited', 'sellerWalletCreditedAt', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'sellerWalletCredited', 'sellerWalletCreditedAt', 'settlementStatus', 'updatedAt'])
           && (
             incoming().get('sellerWalletCredited', false) == existing().get('sellerWalletCredited', false)
             || (
@@ -1106,6 +1141,7 @@ service cloud.firestore {
         && incoming().method in ['jazzcash', 'easypaisa', 'bank']
         && incoming().tid is string && incoming().tid.size() > 0 && incoming().tid.size() <= 128
         && incoming().screenshotUrl is string && incoming().screenshotUrl.size() > 0 && incoming().screenshotUrl.size() <= 450000
+        && (!('remarks' in incoming()) || (incoming().remarks is string && incoming().remarks.size() <= 400))
         && !('approvedBy' in incoming())
         && !('approvedAt' in incoming());
       allow update: if hasAdminMenu('payments') || isSuperAdmin();
@@ -1139,6 +1175,9 @@ service cloud.firestore {
       );
       allow list: if hasAdminMenu('payments') || isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if hasAdminMenu('payments') || isSuperAdmin() || (
+        (hasAdminMenu('orders') || hasAdminMenu('returns'))
+        && incoming().type in ['refund', 'seller_earning', 'seller_reversal']
+      ) || (
         isSignedIn() && isValidId(txId)
         && incoming().userId == request.auth.uid
         && incoming().type == 'order_payment'
@@ -1159,6 +1198,9 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /walletTopupTxLocks/{txLockId} {
+      allow read, write: if false;
+    }
+    match /paymentTxLocks/{txLockId} {
       allow read, write: if false;
     }
 

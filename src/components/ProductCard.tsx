@@ -2,6 +2,7 @@ import React from 'react';
 import { Eye, Heart, ShoppingCart, Star } from 'lucide-react';
 import { Product } from '../types/marketplace';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { discountPercent, formatPrice } from '../data/catalog';
 import { ProductVisual } from './VisualAssets';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -16,13 +17,14 @@ interface ProductCardProps {
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const { currency, sellers, navigate, addToCart, wishlist, toggleWishlist, setQuickViewProduct, t, fbaEnabled } =
     useMarketplace();
+  const { websiteName } = useSiteConfig();
 
   const isSaved = wishlist.includes(product.id);
   const disc = discountPercent(product.price, product.previousPrice);
   const sellerObj = sellers.find((s) => s.sellerId === product.sellerId);
   const isVerifiedSeller = sellerObj?.status === 'approved' && !sellerObj?.isBlocked;
   const isSponsored = isProductSponsoredActive(product);
-  const fulfillmentBadge = getFulfillmentBadgeMeta(product.fulfillmentMode, fbaEnabled);
+  const fulfillmentBadge = getFulfillmentBadgeMeta(product.fulfillmentMode, fbaEnabled, websiteName);
 
   return (
     <div className="group bg-white rounded-xl border border-slate-200/80 hover:border-[#0B5ED7]/40 hover:shadow-md transition-all duration-200 flex flex-col overflow-hidden">
@@ -81,7 +83,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           onClick={() => navigate('seller-store', { sellerId: product.sellerId })}
           className="text-[11px] text-slate-500 hover:text-[#0B5ED7] text-left flex items-center gap-1 min-w-0 mb-0.5 cursor-pointer"
         >
-          <span className="truncate">{product.sellerName || 'ABBASIHUB Store'}</span>
+          <span className="truncate">{product.sellerName || `${websiteName} Store`}</span>
           {isVerifiedSeller && <VerifiedBadge size="sm" />}
         </button>
 

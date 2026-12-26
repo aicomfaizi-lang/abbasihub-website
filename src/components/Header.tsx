@@ -28,6 +28,7 @@ import { ProductVisual } from './VisualAssets';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { OnlineStatusDot } from './OfflineCenter';
 import { getMainProductImage } from '../lib/productImages';
+import { BrandLogoMark } from './BrandLogoMark';
 import { ModeSwitcherToggle } from './ModeSwitcherToggle';
 import { LoginDropdown } from './LoginDropdown';
 
@@ -62,6 +63,7 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
     hasSellerRole,
     sellerStatus,
     activeMode,
+    switchMode,
     logout,
     cartCount,
     wishlist,
@@ -71,7 +73,7 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
     demoMode,
     showToast,
   } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { config, websiteName, websiteTagline, hasCustomTagline } = useSiteConfig();
   const headerRef = useRef<HTMLElement | null>(null);
   const logoHoldTimerRef = useRef<number | null>(null);
   const logoHoldTriggeredRef = useRef(false);
@@ -286,32 +288,22 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
               }}
               className="flex items-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer text-start select-none [touch-action:manipulation]"
             >
-              {config.header.logoImage ? (
-                <img
-                  src={config.header.logoImage}
-                  alt={config.header.logoText}
-                  className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl object-cover shadow-sm shrink-0"
-                />
-              ) : (
-                <div
-                  className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl text-white flex items-center justify-center shadow-sm shrink-0"
-                  style={{ backgroundColor: config.theme.mainColor }}
-                >
-                  <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
-                </div>
-              )}
+              <BrandLogoMark
+                className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl"
+                textClassName="text-base sm:text-xl font-display font-extrabold"
+              />
               <div className="min-w-0">
                 <div className="font-display font-extrabold text-sm sm:text-xl leading-none tracking-tight text-slate-900 truncate">
-                  {config.header.logoText === 'ABBASIHUB' ? (
+                  {websiteName === 'ABBASIHUB' ? (
                     <>
                       ABBASI<span style={{ color: config.theme.mainColor }}>HUB</span>
                     </>
                   ) : (
-                    config.header.logoText
+                    websiteName
                   )}
                 </div>
                 <div className="hidden sm:block text-[10px] text-slate-500 mt-0.5 leading-none max-w-[180px] truncate">
-                  {t.tagline}
+                  {hasCustomTagline ? websiteTagline : t.tagline}
                 </div>
               </div>
               {!firebaseUser && (
@@ -393,6 +385,30 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                 >
                   {ap.settings}
                 </button>
+                {!isAdmin && (
+                  <button
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      if (hasSellerRole) {
+                        switchMode('seller');
+                      } else {
+                        navigate('seller-onboarding');
+                      }
+                    }}
+                    className="w-full px-4 py-2 text-sm text-start font-semibold text-[#0B1F3A] hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
+                  >
+                    <Store className="w-4 h-4 text-[#0B5ED7] shrink-0" />
+                    <span className="truncate">
+                      {hasSellerRole
+                        ? 'Switch to Seller Mode'
+                        : sellerStatus === 'pending'
+                          ? 'Seller Pending Approval'
+                          : sellerStatus === 'rejected'
+                            ? 'Seller Application Rejected'
+                            : 'Become a Seller'}
+                    </span>
+                  </button>
+                )}
                 <div className="border-t border-slate-100 mt-1 pt-1">
                   <button
                     onClick={() => { setShowAccountMenu(false); void logout(); }}
@@ -630,8 +646,20 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
             <aside className="relative z-10 w-72 max-w-[85vw] h-[100dvh] max-h-[100dvh] bg-white shadow-2xl flex flex-col overflow-hidden">
               {/* Pinned Top */}
               <div className="shrink-0 px-4 py-3.5 border-b border-slate-100 flex items-center justify-between bg-white">
-                <div className="font-display font-extrabold text-lg text-slate-900">
-                  ABBASI<span className="text-[#0B5ED7]">HUB</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <BrandLogoMark
+                    className="w-7 h-7 rounded-lg"
+                    textClassName="text-sm font-display font-extrabold"
+                  />
+                  <div className="font-display font-extrabold text-lg text-slate-900 truncate">
+                    {websiteName === 'ABBASIHUB' ? (
+                      <>
+                        ABBASI<span style={{ color: config.theme.mainColor }}>HUB</span>
+                      </>
+                    ) : (
+                      websiteName
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"

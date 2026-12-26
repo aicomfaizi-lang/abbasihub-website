@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import { cleanPlainString, compressImageToDataUrl } from '../../lib/imageCompress';
 import { ProductMultiImageUploader } from '../../components/ProductMultiImageUploader';
 import {
@@ -43,6 +44,12 @@ import {
   validateProductImageList,
 } from '../../lib/productImages';
 import { exportToCsv, formatPkr } from '../../lib/adminPermissions';
+import {
+  formatPhoneForDisplay,
+  toInternationalPhone,
+  validateAccountOrCheckoutPhone,
+} from '../../lib/phoneValidation';
+import { PhoneNumberInput } from '../../components/PhoneNumberInput';
 import { isDemoProductRecord } from '../../data/demoCatalog';
 import {
   BrandRecord,
@@ -93,6 +100,7 @@ export const CustomerManagementPanel: React.FC<{
         (u.displayName || '').toLowerCase().includes(q) ||
         (u.email || '').toLowerCase().includes(q) ||
         (u.phone || '').toLowerCase().includes(q) ||
+        formatPhoneForDisplay(u.phone).toLowerCase().includes(q) ||
         (u.city || '').toLowerCase().includes(q)
       );
     });
@@ -105,7 +113,7 @@ export const CustomerManagementPanel: React.FC<{
     setSelected(u);
     setEditDraft({
       displayName: u.displayName || '',
-      phone: u.phone || '',
+      phone: toInternationalPhone(u.phone) || '',
       city: u.city || '',
       address: u.address || '',
     });
@@ -138,11 +146,17 @@ export const CustomerManagementPanel: React.FC<{
   const handleSaveCustomerEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !editDraft) return;
+    const trimmedPhone = cleanPlainString(editDraft.phone);
+    const phoneCheck = validateAccountOrCheckoutPhone(trimmedPhone, selected.country || 'PK', { required: false });
+    if (trimmedPhone && !phoneCheck.valid) {
+      showToast(phoneCheck.error || 'Please enter a valid phone number.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
         displayName: cleanPlainString(editDraft.displayName).slice(0, 120),
-        phone: cleanPlainString(editDraft.phone).slice(0, 32),
+        phone: (trimmedPhone ? phoneCheck.normalized : '').slice(0, 32),
         city: cleanPlainString(editDraft.city).slice(0, 80),
         address: cleanPlainString(editDraft.address).slice(0, 300),
         updatedAt: new Date().toISOString(),
@@ -181,7 +195,7 @@ export const CustomerManagementPanel: React.FC<{
                 u.uid,
                 u.displayName,
                 u.email,
-                u.phone || '',
+                formatPhoneForDisplay(u.phone),
                 u.role,
                 u.accountStatus || 'active',
                 u.city || '',
@@ -248,7 +262,7 @@ export const CustomerManagementPanel: React.FC<{
                         <div className="text-[11px] text-slate-500">{u.email}</div>
                       </td>
                       <td className={tdCls}>
-                        <div>{u.phone || '—'}</div>
+                        <div dir="ltr">{formatPhoneForDisplay(u.phone) || '—'}</div>
                         <div className="text-[11px] text-slate-500">{u.city || '—'}</div>
                       </td>
                       <td className={tdCls}>
@@ -329,7 +343,14 @@ export const CustomerManagementPanel: React.FC<{
             <form onSubmit={handleSaveCustomerEdit} className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200/80">
               <div className="sm:col-span-2 text-xs font-bold text-slate-800">Edit Customer Profile</div>
               <input value={editDraft.displayName} onChange={(e) => setEditDraft({ ...editDraft, displayName: e.target.value })} placeholder="Full Name" className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs" />
-              <input value={editDraft.phone} onChange={(e) => setEditDraft({ ...editDraft, phone: e.target.value })} placeholder="Phone" className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs" />
+              <PhoneNumberInput
+                id="admin-cust-phone"
+                value={editDraft.phone}
+                onChange={(val) => setEditDraft({ ...editDraft, phone: val })}
+                required={false}
+                hideLabel
+                compact
+              />
               <input value={editDraft.city} onChange={(e) => setEditDraft({ ...editDraft, city: e.target.value })} placeholder="City" className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs" />
               <input value={editDraft.address} onChange={(e) => setEditDraft({ ...editDraft, address: e.target.value })} placeholder="Address" className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs" />
               <div className="sm:col-span-2 flex flex-wrap gap-2">
@@ -432,6 +453,7 @@ export const ProductManagementPanel: React.FC<{
   const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc' | 'stock_low'>('newest');
   const [page, setPage] = useState(1);
+  const { websiteName } = useSiteConfig();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
@@ -545,10 +567,10 @@ export const ProductManagementPanel: React.FC<{
         id,
         ownerId: editing?.ownerId || seller?.ownerId || adminUid,
         sellerId: (editing?.sellerId || form.sellerId || 'seller-official').replace(/[^a-zA-Z0-9_-]/g, '-'),
-        sellerName: editing?.sellerName || seller?.storeName || 'ABBASIHUB Official',
+        sellerName: editing?.sellerName || seller?.storeName || `${websiteName} Official`,
         title: cleanPlainString(form.title).slice(0, 160),
         sku: cleanPlainString(form.sku || `AH-${Date.now().toString().slice(-5)}`).slice(0, 64),
-        brand: cleanPlainString(form.brand || 'ABBASIHUB').slice(0, 80),
+        brand: cleanPlainString(form.brand || websiteName).slice(0, 80),
         categoryId: form.categoryId,
         categoryName: cat?.name || editing?.categoryName || 'General',
         price,
@@ -559,7 +581,7 @@ export const ProductManagementPanel: React.FC<{
         images: imgCheck.cleaned,
         imageUrl: imgCheck.cleaned[0],
         description: cleanPlainString(form.description).slice(0, 2500),
-        rating: editing?.rating ?? 5,
+        rating: (editing?.reviewCount ?? 0) > 0 ? editing?.rating ?? 0 : 0,
         reviewCount: editing?.reviewCount ?? 0,
         shippingFee: editing?.shippingFee ?? 250,
         deliveryEstimate: editing?.deliveryEstimate || '2-4 business days',

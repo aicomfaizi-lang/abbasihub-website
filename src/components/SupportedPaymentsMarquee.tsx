@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import type { FooterPaymentLogosConfig } from '../lib/footerSettings';
+import { useMarketplace } from '../context/MarketplaceContext';
+import {
+  PAYMENT_LOCKED_TOAST,
+  PaymentControlKey,
+  isPaymentMethodLocked,
+} from '../lib/paymentMethodRegistry';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 export type FooterPaymentMethodKey =
   | 'visa'
@@ -11,233 +18,107 @@ export type FooterPaymentMethodKey =
   | 'google-pay'
   | 'jazzcash'
   | 'easypaisa'
+  | 'bank'
+  | 'wallet'
   | 'cod'
   | 'upaisa'
   | 'payoneer';
 
 interface PaymentMethodBrand {
   id: FooterPaymentMethodKey;
+  controlKey: PaymentControlKey;
   visibilityKey?: keyof FooterPaymentLogosConfig;
   name: string;
-  renderLogo: () => React.ReactNode;
+  shortName: string;
 }
 
 const FOOTER_PAYMENT_BRANDS: PaymentMethodBrand[] = [
   {
-    id: 'visa',
-    visibilityKey: 'visa',
-    name: 'Visa',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1" aria-hidden="true">
-        <span className="font-display font-black italic text-[14px] tracking-tight text-[#1A1F71]">
-          VISA
-        </span>
-      </span>
-    ),
-  },
-  {
-    id: 'mastercard',
-    visibilityKey: 'mastercard',
-    name: 'Mastercard',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <svg viewBox="0 0 28 18" className="w-6 h-4 shrink-0" fill="none">
-          <circle cx="10" cy="9" r="7" fill="#EB001B" />
-          <circle cx="18" cy="9" r="7" fill="#F79E1B" fillOpacity="0.92" />
-        </svg>
-        <span className="font-display font-bold text-[11.5px] tracking-tight text-slate-900">
-          Mastercard
-        </span>
-      </span>
-    ),
-  },
-  {
-    id: 'stripe',
-    visibilityKey: 'stripe',
-    name: 'Stripe / Bank Card',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <svg viewBox="0 0 28 20" className="w-6 h-4 shrink-0" fill="none">
-          <rect width="28" height="20" rx="3.5" fill="#1E293B" />
-          <rect y="4.5" width="28" height="3.5" fill="#635BFF" />
-          <rect x="3" y="12.5" width="8" height="2.5" rx="1" fill="#CBD5E1" />
-          <circle cx="22.5" cy="14" r="2.3" fill="#EB001B" />
-          <circle cx="24.5" cy="14" r="2.3" fill="#F79E1B" fillOpacity="0.9" />
-        </svg>
-        <span className="font-display font-extrabold text-[13px] tracking-tight text-[#635BFF]">
-          stripe
-        </span>
-      </span>
-    ),
-  },
-  {
-    id: 'paypal',
-    visibilityKey: 'paypal',
-    name: 'PayPal',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1" aria-hidden="true">
-        <svg viewBox="0 0 20 22" className="w-4 h-4 shrink-0" fill="none">
-          <path
-            d="M6.4 1.5h6.1c2.8 0 4.6 1.4 4.1 4.3-.6 3.5-2.8 5.2-6.1 5.2H8.4l-1 6.3H4L6.4 1.5Z"
-            fill="#003087"
-          />
-          <path
-            d="M8.8 5.8h5.3c2.4 0 3.9 1.2 3.4 3.7-.5 3-2.4 4.5-5.2 4.5h-1.8l-.9 5.5H6.8l2-13.7Z"
-            fill="#0079C1"
-          />
-        </svg>
-        <span className="font-display font-extrabold text-[13px] tracking-tight">
-          <span className="text-[#003087]">Pay</span>
-          <span className="text-[#0079C1]">Pal</span>
-        </span>
-      </span>
-    ),
-  },
-  {
-    id: 'apple-pay',
-    visibilityKey: 'applePay',
-    name: 'Apple Pay',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1 text-slate-950" aria-hidden="true">
-        <svg viewBox="0 0 18 22" className="w-3.5 h-4 shrink-0 fill-current">
-          <path d="M14.7 11.6c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.1.8-.7 0-1.7-.7-2.8-.7-1.4 0-2.8.8-3.5 2.1-1.5 2.6-.4 6.5 1 8.6.7 1 1.5 2.2 2.6 2.1 1 0 1.4-.7 2.7-.7s1.6.7 2.7.7c1.1 0 1.9-1 2.6-2.1.8-1.2 1.1-2.3 1.2-2.4-.1 0-2.2-.8-2.2-3.4ZM12.6 5.1c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 2-.5 2.5-1.2Z" />
-        </svg>
-        <span className="font-display font-bold text-[13px] tracking-tight">Pay</span>
-      </span>
-    ),
-  },
-  {
-    id: 'google-pay',
-    visibilityKey: 'googlePay',
-    name: 'Google Pay',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1" aria-hidden="true">
-        <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0">
-          <path
-            fill="#4285F4"
-            d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09Z"
-          />
-          <path
-            fill="#34A853"
-            d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23Z"
-          />
-          <path
-            fill="#FBBC05"
-            d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62Z"
-          />
-          <path
-            fill="#EA4335"
-            d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53Z"
-          />
-        </svg>
-        <span className="font-display font-semibold text-[13px] text-slate-700 tracking-tight">
-          Pay
-        </span>
-      </span>
-    ),
-  },
-  {
     id: 'jazzcash',
+    controlKey: 'jazzcash',
     visibilityKey: 'jazzcash',
     name: 'JazzCash',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0">
-          <circle cx="12" cy="12" r="11" fill="#C8102E" />
-          <path d="M7.5 13.5c2.2 2.4 6.8 2.4 9 0l-1.5 3.6h-6L7.5 13.5Z" fill="#F5B800" />
-          <text
-            x="12"
-            y="12.5"
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="8.5"
-            fontWeight="800"
-            fontFamily="system-ui, sans-serif"
-          >
-            JC
-          </text>
-        </svg>
-        <span className="font-display font-extrabold text-[12.5px] tracking-tight">
-          <span className="text-[#C8102E]">Jazz</span>
-          <span className="text-slate-900">Cash</span>
-        </span>
-      </span>
-    ),
+    shortName: 'JazzCash',
   },
   {
     id: 'easypaisa',
+    controlKey: 'easypaisa',
     visibilityKey: 'easypaisa',
     name: 'Easypaisa',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0">
-          <circle cx="12" cy="12" r="11" fill="#00A859" />
-          <path
-            d="M8 12.2c0-2.4 1.8-4.2 4.2-4.2 2 0 3.5 1.2 3.8 3H11.5v1.6h4.4c-.3 1.9-1.8 3.2-3.7 3.2-2.4 0-4.2-1.6-4.2-3.6Z"
-            fill="#FFFFFF"
-          />
-        </svg>
-        <span className="font-display font-extrabold text-[12.5px] tracking-tight">
-          <span className="text-[#00A859]">easy</span>
-          <span className="text-slate-900">paisa</span>
-        </span>
-      </span>
-    ),
+    shortName: 'Easypaisa',
+  },
+  {
+    id: 'bank',
+    controlKey: 'bank',
+    name: 'Bank Transfer',
+    shortName: 'Bank',
   },
   {
     id: 'cod',
+    controlKey: 'cod',
     visibilityKey: 'cod',
     name: 'Cash on Delivery (COD)',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-extrabold leading-none">
-          COD
-        </span>
-        <span className="font-display font-bold text-[11.5px] tracking-tight text-slate-900">
-          Cash on Delivery
-        </span>
-      </span>
-    ),
+    shortName: 'COD',
+  },
+  {
+    id: 'wallet',
+    controlKey: 'wallet',
+    name: 'Buyer Wallet',
+    shortName: 'Wallet',
+  },
+  {
+    id: 'visa',
+    controlKey: 'visa',
+    visibilityKey: 'visa',
+    name: 'Visa',
+    shortName: 'Visa',
+  },
+  {
+    id: 'mastercard',
+    controlKey: 'mastercard',
+    visibilityKey: 'mastercard',
+    name: 'Mastercard',
+    shortName: 'Mastercard',
+  },
+  {
+    id: 'stripe',
+    controlKey: 'stripe',
+    visibilityKey: 'stripe',
+    name: 'Stripe',
+    shortName: 'Stripe',
+  },
+  {
+    id: 'paypal',
+    controlKey: 'paypal',
+    visibilityKey: 'paypal',
+    name: 'PayPal',
+    shortName: 'PayPal',
+  },
+  {
+    id: 'apple-pay',
+    controlKey: 'apple_pay',
+    visibilityKey: 'applePay',
+    name: 'Apple Pay',
+    shortName: 'Apple Pay',
+  },
+  {
+    id: 'google-pay',
+    controlKey: 'google_pay',
+    visibilityKey: 'googlePay',
+    name: 'Google Pay',
+    shortName: 'Google Pay',
   },
   {
     id: 'upaisa',
+    controlKey: 'upaisa',
     name: 'UPaisa',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0">
-          <rect width="24" height="24" rx="6" fill="#F97316" />
-          <path
-            d="M7.5 7.5v5.3c0 2.5 2 4.2 4.5 4.2s4.5-1.7 4.5-4.2V7.5h-2.5v5.1c0 1.2-.8 2-2 2s-2-.8-2-2V7.5H7.5Z"
-            fill="#FFFFFF"
-          />
-        </svg>
-        <span className="font-display font-extrabold text-[12.5px] tracking-tight">
-          <span className="text-[#EA580C]">U</span>
-          <span className="text-slate-900">Paisa</span>
-        </span>
-      </span>
-    ),
+    shortName: 'UPaisa',
   },
   {
     id: 'payoneer',
+    controlKey: 'payoneer',
     name: 'Payoneer',
-    renderLogo: () => (
-      <span className="inline-flex items-center gap-1.5" aria-hidden="true">
-        <svg viewBox="0 0 24 24" className="w-4.5 h-4.5 shrink-0" fill="none">
-          <defs>
-            <linearGradient id="payoneerRingGrad" x1="0" y1="0" x2="24" y2="24">
-              <stop offset="0%" stopColor="#FF4800" />
-              <stop offset="50%" stopColor="#8B5CF6" />
-              <stop offset="100%" stopColor="#06B6D4" />
-            </linearGradient>
-          </defs>
-          <circle cx="12" cy="12" r="8.5" stroke="url(#payoneerRingGrad)" strokeWidth="4" />
-        </svg>
-        <span className="font-display font-bold text-[12.5px] tracking-tight text-slate-900">
-          Payoneer
-        </span>
-      </span>
-    ),
+    shortName: 'Payoneer',
   },
 ];
 
@@ -251,6 +132,7 @@ declare global {
 export const SupportedPaymentsMarquee: React.FC<{
   visibility?: FooterPaymentLogosConfig;
 }> = ({ visibility }) => {
+  const { paymentMethodLocks, paymentMethodLogos, showToast } = useMarketplace();
   const [activeMethod, setActiveMethod] = useState<PaymentMethodBrand | null>(null);
   const [payerName, setPayerName] = useState('');
   const [payerContact, setPayerContact] = useState('');
@@ -265,12 +147,19 @@ export const SupportedPaymentsMarquee: React.FC<{
     });
   }, [visibility]);
 
-  const openPaymentForm = useCallback((method: FooterPaymentMethodKey) => {
-    const matched = FOOTER_PAYMENT_BRANDS.find((item) => item.id === method);
-    if (!matched) return;
-    setActiveMethod(matched);
-    setStatusMessage('');
-  }, []);
+  const openPaymentForm = useCallback(
+    (method: FooterPaymentMethodKey) => {
+      const matched = FOOTER_PAYMENT_BRANDS.find((item) => item.id === method);
+      if (!matched) return;
+      if (isPaymentMethodLocked(matched.controlKey, paymentMethodLocks)) {
+        showToast(PAYMENT_LOCKED_TOAST, 'info');
+        return;
+      }
+      setActiveMethod(matched);
+      setStatusMessage('');
+    },
+    [paymentMethodLocks, showToast],
+  );
 
   const closeModal = useCallback(() => {
     setActiveMethod(null);
@@ -309,24 +198,64 @@ export const SupportedPaymentsMarquee: React.FC<{
 
   if (visibleBrands.length === 0) return null;
 
+  const renderBadge = (brand: PaymentMethodBrand, keyProp: string) => {
+    const locked = isPaymentMethodLocked(brand.controlKey, paymentMethodLocks);
+    return (
+      <button
+        key={keyProp}
+        type="button"
+        data-method={brand.id}
+        data-locked={locked ? 'true' : 'false'}
+        onClick={() => openPaymentForm(brand.id)}
+        title={locked ? `${brand.name} — Coming Soon` : `Pay with ${brand.name}`}
+        aria-label={locked ? `${brand.name} (locked, coming soon)` : `Pay with ${brand.name}`}
+        className={`h-10 px-2.5 rounded-lg border inline-flex items-center gap-2 shrink-0 whitespace-nowrap cursor-pointer transition-all focus:outline-none focus:ring-2 focus:ring-blue-400 ${
+          locked
+            ? 'bg-slate-200/90 border-slate-300 text-slate-600 opacity-80 hover:opacity-95'
+            : 'payment-logo-card border-white/25 shadow-xs hover:scale-[1.03] hover:shadow-md'
+        }`}
+      >
+        <PaymentMethodLogo
+          method={brand.controlKey}
+          customLogos={paymentMethodLogos}
+          locked={locked}
+          size="sm"
+        />
+        <span
+          className={`font-display font-bold text-[12px] tracking-tight ${
+            locked ? 'text-slate-600' : 'text-slate-900'
+          }`}
+        >
+          {brand.shortName}
+        </span>
+        {locked && (
+          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-300/90 text-slate-700 text-[9px] font-extrabold uppercase leading-none">
+            <Lock className="w-2.5 h-2.5 shrink-0" />
+            Soon
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
     <>
-      <div className="payment-marquee-viewport" dir="ltr" aria-label="Supported Payment Methods">
+      {/* Mobile: preserve existing scrolling marquee */}
+      <div className="payment-marquee-viewport md:hidden" dir="ltr" aria-label="Supported Payment Methods">
         <div className="payment-marquee-track">
-          {[...visibleBrands, ...visibleBrands].map((brand, idx) => (
-            <button
-              key={`${brand.id}-${idx}`}
-              type="button"
-              data-method={brand.id}
-              onClick={() => openPaymentForm(brand.id)}
-              title={`Pay with ${brand.name}`}
-              aria-label={`Pay with ${brand.name}`}
-              className="payment-logo-card h-10 px-3.5 rounded-lg border border-white/20 shadow-xs inline-flex items-center justify-center shrink-0 cursor-pointer hover:scale-[1.03] hover:shadow-md transition-transform focus:outline-none focus:ring-2 focus:ring-blue-400"
-            >
-              {brand.renderLogo()}
-            </button>
-          ))}
+          {[...visibleBrands, ...visibleBrands].map((brand, idx) =>
+            renderBadge(brand, `${brand.id}-${idx}`),
+          )}
         </div>
+      </div>
+
+      {/* Desktop / Laptop: all payment badges fully visible with clean wrapping */}
+      <div
+        className="hidden md:flex md:flex-wrap md:items-center md:gap-2.5 w-full min-w-0"
+        dir="ltr"
+        aria-label="Supported Payment Methods"
+      >
+        {visibleBrands.map((brand) => renderBadge(brand, brand.id))}
       </div>
 
       {activeMethod && (
@@ -343,9 +272,11 @@ export const SupportedPaymentsMarquee: React.FC<{
           >
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="payment-logo-card h-8 px-2.5 rounded-md border border-slate-200 inline-flex items-center justify-center shrink-0">
-                  {activeMethod.renderLogo()}
-                </span>
+                <PaymentMethodLogo
+                  method={activeMethod.controlKey}
+                  customLogos={paymentMethodLogos}
+                  size="md"
+                />
                 <h3
                   id="footer-payment-modal-title"
                   className="font-display font-bold text-base text-slate-900 truncate"
@@ -395,7 +326,7 @@ export const SupportedPaymentsMarquee: React.FC<{
                   required
                   value={payerContact}
                   onChange={(e) => setPayerContact(e.target.value)}
-                  placeholder="name@example.com or 03XX-XXXXXXX"
+                  placeholder="name@example.com or 0300-1234567"
                   className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 outline-none focus:border-[#0B5ED7]"
                 />
               </div>

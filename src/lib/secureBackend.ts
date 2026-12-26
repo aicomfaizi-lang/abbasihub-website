@@ -95,6 +95,7 @@ export async function callRequestWalletTopUp(payload: {
   referenceId?: string;
   tid?: string;
   screenshotUrl?: string;
+  remarks?: string;
   displayCurrency?: string;
   displayAmount?: number;
   idempotencyKey: string;
@@ -144,6 +145,7 @@ export async function callAdminProcessPayout(payload: {
   status: 'approved' | 'paid' | 'rejected';
   paidVia?: string;
   adminTid?: string;
+  proofUrl?: string;
   adminNote?: string;
 }): Promise<{ ok: boolean; payoutId: string; status: string; paidVia?: string }> {
   const fn = getCallable<
@@ -216,11 +218,24 @@ export async function callAdminProcessRefund(payload: {
   approve: boolean;
   note?: string;
   refundReferenceId?: string;
+  refundAmount?: number;
 }): Promise<{ ok: boolean; orderId: string; buyerId: string; refundedAmount: number; approved: boolean }> {
   const fn = getCallable<
     typeof payload,
     { ok: boolean; orderId: string; buyerId: string; refundedAmount: number; approved: boolean }
   >('adminProcessRefund');
+  const res = await fn(payload);
+  return res.data;
+}
+
+export async function callAdminReconcileCodOrder(payload: {
+  orderId: string;
+  note?: string;
+}): Promise<{ ok: boolean; orderId: string; codReconciled: boolean; creditedSellers: number }> {
+  const fn = getCallable<
+    typeof payload,
+    { ok: boolean; orderId: string; codReconciled: boolean; creditedSellers: number }
+  >('adminReconcileCodOrder');
   const res = await fn(payload);
   return res.data;
 }

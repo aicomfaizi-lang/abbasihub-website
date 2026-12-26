@@ -15,8 +15,10 @@ import {
 } from './auth';
 import {
   ALLOWED_PAYMENT_METHODS,
+  buildServerLedgerEntry,
   canTransitionStatus,
   computeInitialPaymentState,
+  computeSellerEarningReversal,
   computeSellerSubOrderFinancials,
   computeServerShipping,
   evaluateServerCoupon,
@@ -29,6 +31,7 @@ import {
   resolveCommissionRate,
   SELLER_FULFILLMENT_TRANSITIONS,
   ShippingZoneRule,
+  validateRefundAmount,
 } from './financialMath';
 import {
   buildPaymentTransactionRecord,
@@ -67,7 +70,7 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
   const data = (request.data || {}) as Record<string, unknown>;
 
   const buyerName = cleanText(data.buyerName, 120);
-  const buyerPhone = cleanText(data.buyerPhone, 32);
+  const rawBuyerPhone = cleanText(data.buyerPhone, 32);
   const shippingAddress = cleanText(data.shippingAddress, 300);
   const city = cleanText(data.city, 80);
   const country = cleanText(data.country || 'Pakistan', 60) || 'Pakistan';
@@ -83,8 +86,47 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
   );
   const idempotencyKey = sanitizeKey(data.idempotencyKey, 'ord');
 
-  if (!buyerName || !buyerPhone || !shippingAddress || !city) {
+  if (!buyerName || !rawBuyerPhone || !shippingAddress || !city) {
     throw new HttpsError('invalid-argument', 'Required shipping fields are missing.');
+  }
+  const syntheticUs555Re =
+    /^(?:\+?1[\s\-.()]*)?(?:\(?555\)?[\s\-.()]*\d{3}[\s\-.()]*\d{4}|(?:\(\d{3}\)|\d{3})[\s\-.()]*555[\s\-.()]*\d{4})$/;
+  if (syntheticUs555Re.test(rawBuyerPhone)) {
+    throw new HttpsError('invalid-argument', 'Please provide a real phone number instead of a placeholder.');
+  }
+  const compactPhone = rawBuyerPhone.replace(/[\s\-()]/g, '');
+  let buyerPhone = '';
+  if (/^\+92/.test(compactPhone) || /^0092/.test(compactPhone) || /^03\d{9}$/.test(compactPhone)) {
+    const pkNormalized = compactPhone.startsWith('0092')
+      ? `+92${compactPhone.slice(4)}`
+      : compactPhone.startsWith('+92')
+        ? compactPhone
+        : `+92${compactPhone.slice(1)}`;
+    if (!/^\+923\d{9}$/.test(pkNormalized)) {
+      throw new HttpsError(
+        'invalid-argument',
+        'Please provide a valid Pakistani mobile number (10 digits starting with 3, e.g. +923161234567).',
+      );
+    }
+    buyerPhone = pkNormalized;
+  } else {
+    const normalizedCountry = country.trim().toLowerCase();
+    const isPakistanOrder = !normalizedCountry || normalizedCountry === 'pk' || normalizedCountry === 'pakistan';
+    if (isPakistanOrder && !compactPhone.startsWith('+')) {
+      throw new HttpsError(
+        'invalid-argument',
+        'Please provide a valid Pakistani mobile number (10 digits starting with 3, e.g. +923161234567).',
+      );
+    }
+    const intlNormalized = compactPhone.startsWith('00')
+      ? `+${compactPhone.slice(2)}`
+      : compactPhone.startsWith('+')
+        ? compactPhone
+        : `+${compactPhone}`;
+    if (!/^\+[1-9]\d{6,14}$/.test(intlNormalized)) {
+      throw new HttpsError('invalid-argument', 'Please provide a valid international phone number.');
+    }
+    buyerPhone = intlNormalized;
   }
   if (!ALLOWED_PAYMENT_METHODS.includes(paymentMethod)) {
     throw new HttpsError('invalid-argument', 'Invalid payment method.');
@@ -120,6 +162,18 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
     });
   }
 
+  const isManualOrderPayment = ['jazzcash', 'easypaisa', 'bank'].includes(paymentMethod);
+  const manualTidLockId = isManualOrderPayment ? normalizeTxLockId(paymentMethod, tid) : '';
+  if (isManualOrderPayment && !manualTidLockId) {
+    throw new HttpsError(
+      'invalid-argument',
+      'A valid Transaction ID (TID) is required for manual transfer orders.',
+    );
+  }
+  const manualTidLockRef = manualTidLockId
+    ? adminDb.doc(`paymentTxLocks/${manualTidLockId}`)
+    : null;
+
   const lockRef = adminDb.doc(`orderIdempotency/${uid}_${idempotencyKey}`);
 
   // Pre-fetch active shippingZones (read inside transaction keeps consistency with config)
@@ -137,6 +191,16 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
             deduplicated: true,
           };
         }
+      }
+    }
+
+    if (manualTidLockRef) {
+      const existingTidLock = await tx.get(manualTidLockRef);
+      if (existingTidLock.exists) {
+        throw new HttpsError(
+          'already-exists',
+          'This Transaction ID (TID) has already been used for another order.',
+        );
       }
     }
 
@@ -341,21 +405,29 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
           `Insufficient Buyer Wallet balance (Available: PKR ${Math.floor(currentBuyerBal)}).`,
         );
       }
+      const nextBuyerBal = Math.max(0, Math.round((currentBuyerBal - grandTotal) * 100) / 100);
       tx.update(buyerUserSnap.ref, {
-        buyerWalletBalance: Math.max(0, Math.round((currentBuyerBal - grandTotal) * 100) / 100),
+        buyerWalletBalance: nextBuyerBal,
         updatedAt: now,
       });
-      tx.set(adminDb.doc(`wallet_transactions/WTX-ORD-${orderId}`), {
-        id: `WTX-ORD-${orderId}`,
-        userId: uid,
-        walletType: 'buyer',
-        type: 'order_payment',
-        amount: grandTotal,
-        method: 'buyer_wallet',
-        note: `Order payment #${orderId}`,
-        status: 'completed',
-        createdAt: now,
-      });
+      tx.set(
+        adminDb.doc(`wallet_transactions/WTX-ORD-${orderId}`),
+        buildServerLedgerEntry({
+          id: `WTX-ORD-${orderId}`,
+          userId: uid,
+          walletType: 'buyer',
+          type: 'order_payment',
+          amount: grandTotal,
+          previousBalance: currentBuyerBal,
+          newBalance: nextBuyerBal,
+          orderId,
+          relatedId: orderId,
+          method: 'buyer_wallet',
+          note: `Order payment #${orderId}`,
+          status: 'completed',
+          createdAt: now,
+        }),
+      );
     }
 
     const orderDoc = {
@@ -444,6 +516,10 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
         paymentStatus: paymentState.paymentStatus,
         collectedByAdmin: paymentState.collectedByAdmin,
         sellerWalletCredited: false,
+        settlementStatus:
+          paymentState.paymentStatus === 'paid' || paymentMethod === 'cod'
+            ? 'pending_delivery'
+            : 'pending_payment',
         stockRestored: false,
         fulfillmentStatus: 'pending',
         createdAt: now,
@@ -476,6 +552,17 @@ export const createOrder = onCall({ maxInstances: 20 }, async (request) => {
       }),
     );
 
+    if (manualTidLockRef && manualTidLockId) {
+      tx.set(manualTidLockRef, {
+        txLockId: manualTidLockId,
+        orderId,
+        buyerId: uid,
+        method: paymentMethod,
+        tid,
+        createdAt: now,
+      });
+    }
+
     tx.set(lockRef, {
       orderId,
       buyerId: uid,
@@ -499,6 +586,7 @@ export const requestWalletTopUp = onCall({ maxInstances: 10 }, async (request) =
   const paymentMethod = rawMethod === 'bank_transfer' ? 'bank' : rawMethod;
   const referenceId = cleanText(data.tid || data.referenceId || '', 128);
   const screenshotUrl = sanitizeImageOrDataUrl(data.screenshotUrl, 450000);
+  const remarks = cleanText(data.remarks || '', 400);
   const displayCurrency = cleanText(data.displayCurrency || '', 12);
   const displayAmount = Number(data.displayAmount);
   const idempotencyKey = sanitizeKey(data.idempotencyKey, 'wtx');
@@ -558,6 +646,7 @@ export const requestWalletTopUp = onCall({ maxInstances: 10 }, async (request) =
       method: paymentMethod,
       tid: referenceId,
       screenshotUrl,
+      ...(remarks ? { remarks } : {}),
       status: 'pending',
       createdAt: now,
     });
@@ -634,17 +723,26 @@ export const adminApproveWalletTopUp = onCall({ maxInstances: 10 }, async (reque
           ...(adminNote ? { adminNote } : {}),
         });
         const ledgerId = `WTX-TOPUP-${txId}`;
-        tx.set(adminDb.doc(`wallet_transactions/${ledgerId}`), {
-          id: ledgerId,
-          userId,
-          walletType: 'buyer',
-          type: 'topup',
-          amount: amountPKR,
-          method: String(topup.method || 'jazzcash'),
-          tid: String(topup.tid || ''),
-          status: 'completed',
-          createdAt: now,
-        });
+        tx.set(
+          adminDb.doc(`wallet_transactions/${ledgerId}`),
+          buildServerLedgerEntry({
+            id: ledgerId,
+            userId,
+            walletType: 'buyer',
+            type: 'topup',
+            amount: amountPKR,
+            previousBalance: currentBal,
+            newBalance,
+            relatedId: txId,
+            method: String(topup.method || 'jazzcash'),
+            tid: String(topup.tid || ''),
+            adminId: admin.uid,
+            ...(topup.remarks ? { remarks: String(topup.remarks) } : {}),
+            ...(adminNote ? { note: adminNote } : { note: `Approved deposit ${txId}` }),
+            status: 'completed',
+            createdAt: now,
+          }),
+        );
       } else {
         tx.update(topupRef, {
           status: 'rejected',
@@ -825,10 +923,18 @@ export const requestSellerPayout = onCall({ maxInstances: 10 }, async (request) 
         ),
         tx.get(adminDb.collection('payoutRequests').where('sellerId', '==', sellerId)),
       ]);
-      const deliveredNet = deliveredOrdersSnap.docs.reduce(
-        (sum, d) => sum + Math.max(0, Number(d.data().sellerNetAmount || 0)),
-        0,
-      );
+      const deliveredNet = deliveredOrdersSnap.docs
+        .filter((d) => {
+          const sd = d.data() || {};
+          return (
+            sd.sellerWalletReversed !== true &&
+            sd.paymentStatus === 'paid' &&
+            sd.settlementStatus !== 'disputed' &&
+            sd.settlementStatus !== 'reversed' &&
+            sd.settlementStatus !== 'cancelled'
+          );
+        })
+        .reduce((sum, d) => sum + Math.max(0, Number(d.data().sellerNetAmount || 0)), 0);
       const reservedOrPaid = existingPayoutsSnap.docs
         .filter((d) => ['pending', 'approved', 'paid'].includes(String(d.data().status || '')))
         .reduce((sum, d) => sum + Math.max(0, Number(d.data().amount || 0)), 0);
@@ -894,6 +1000,7 @@ export const adminProcessPayout = onCall({ maxInstances: 10 }, async (request) =
   const nextStatus = String(data.status || '');
   const paidVia = cleanText(data.paidVia || '', 80);
   const adminTid = cleanText(data.adminTid || '', 128);
+  const proofUrl = sanitizeImageOrDataUrl(data.proofUrl, 450000);
   const adminNote = cleanText(data.adminNote || '', 400);
 
   if (!isValidId(payoutId) || !['approved', 'paid', 'rejected'].includes(nextStatus)) {
@@ -937,23 +1044,31 @@ export const adminProcessPayout = onCall({ maxInstances: 10 }, async (request) =
       const curSellerBal = Math.max(0, Number(uData.sellerWalletBalance || 0));
 
       if (nextStatus === 'paid') {
+        const nextHeld = Math.max(0, Math.round((curHeld - amt) * 100) / 100);
         tx.update(userSnap.ref, {
-          sellerHeldBalance: Math.max(0, Math.round((curHeld - amt) * 100) / 100),
+          sellerHeldBalance: nextHeld,
           updatedAt: now,
         });
         const wtxId = `WTX-PAYOUT-${payoutId}`;
-        tx.set(adminDb.doc(`wallet_transactions/${wtxId}`), {
-          id: wtxId,
-          userId: ownerId,
-          walletType: 'seller',
-          type: 'seller_payout',
-          amount: amt,
-          method: String(po.payoutMethod || 'jazzcash'),
-          ...(adminTid ? { adminTid } : {}),
-          note: `Seller payout paid via ${resolvedPaidVia}`,
-          status: 'completed',
-          createdAt: now,
-        });
+        tx.set(
+          adminDb.doc(`wallet_transactions/${wtxId}`),
+          buildServerLedgerEntry({
+            id: wtxId,
+            userId: ownerId,
+            walletType: 'seller',
+            type: 'seller_payout',
+            amount: amt,
+            previousBalance: curHeld,
+            newBalance: nextHeld,
+            relatedId: payoutId,
+            adminId: admin.uid,
+            method: String(po.payoutMethod || 'jazzcash'),
+            ...(adminTid ? { adminTid } : {}),
+            note: `Seller payout paid via ${resolvedPaidVia}`,
+            status: 'completed',
+            createdAt: now,
+          }),
+        );
       } else if (nextStatus === 'rejected') {
         const releaseAmt = curHeld >= amt ? amt : curHeld;
         tx.update(userSnap.ref, {
@@ -970,6 +1085,7 @@ export const adminProcessPayout = onCall({ maxInstances: 10 }, async (request) =
       processedBy: admin.uid,
       ...(nextStatus === 'paid' ? { paidVia: resolvedPaidVia, paidAt: now } : {}),
       ...(adminTid ? { adminTid } : {}),
+      ...(proofUrl ? { proofUrl } : {}),
       ...(adminNote ? { adminNote } : {}),
     });
 
@@ -1044,7 +1160,7 @@ export const adminReviewSellerRequest = onCall({ maxInstances: 10 }, async (requ
       throw new HttpsError('failed-precondition', 'Seller request has invalid applicant UID.');
     }
 
-    const sellerId = `seller-${applicantUid.slice(0, 12)}`;
+    const fallbackSellerId = `seller-${applicantUid.slice(0, 12)}`;
     const now = new Date().toISOString();
     const store = (req.store || {}) as Record<string, unknown>;
     const verification = (req.verification || {}) as Record<string, unknown>;
@@ -1053,7 +1169,26 @@ export const adminReviewSellerRequest = onCall({ maxInstances: 10 }, async (requ
       : 10;
 
     const userRef = adminDb.doc(`users/${applicantUid}`);
-    const userSnap = await tx.get(userRef);
+    const [userSnap, ownedStoresSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(adminDb.collection('sellers').where('ownerId', '==', applicantUid).limit(5)),
+    ]);
+
+    const ownedStores = ownedStoresSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() || {}),
+    })) as Array<{ id: string; sellerId?: string; status?: string }>;
+    const existingApprovedStore = ownedStores.find((s) => s.status === 'approved');
+    const preservedStore = existingApprovedStore || ownedStores[0];
+    const userSellerId =
+      userSnap.exists && typeof userSnap.data()?.sellerId === 'string'
+        ? String(userSnap.data()?.sellerId)
+        : '';
+    const sellerId =
+      preservedStore?.sellerId ||
+      preservedStore?.id ||
+      userSellerId ||
+      fallbackSellerId;
 
     tx.update(reqRef, {
       status,
@@ -1070,10 +1205,11 @@ export const adminReviewSellerRequest = onCall({ maxInstances: 10 }, async (requ
         userRef,
         {
           role: 'seller',
-          roles: FieldValue.delete(),
+          roles: ['buyer', 'seller'],
           isSeller: true,
           sellerStatus: 'approved',
           pendingSeller: false,
+          sellerId,
           ...(typeof existingSellerBal === 'number' ? {} : { sellerWalletBalance: 0 }),
           ...(typeof existingSellerHeld === 'number' ? {} : { sellerHeldBalance: 0 }),
           updatedAt: now,
@@ -1106,18 +1242,21 @@ export const adminReviewSellerRequest = onCall({ maxInstances: 10 }, async (requ
         { merge: true },
       );
     } else {
-      tx.set(
-        userRef,
-        {
-          role: 'buyer',
-          roles: FieldValue.delete(),
-          isSeller: false,
-          sellerStatus: 'none',
-          pendingSeller: false,
-          updatedAt: now,
-        },
-        { merge: true },
-      );
+      // Rejected user keeps Buyer access & Buyer wallet, and never downgrades an already-approved store
+      if (!existingApprovedStore) {
+        tx.set(
+          userRef,
+          {
+            role: 'buyer',
+            roles: ['buyer'],
+            isSeller: false,
+            sellerStatus: 'rejected',
+            pendingSeller: false,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+      }
       tx.set(
         adminDb.doc(`sellers/${sellerId}`),
         { status: 'rejected', updatedAt: now },
@@ -1336,22 +1475,31 @@ export const adminUpdateOrderStatus = onCall({ maxInstances: 10 }, async (reques
           0,
           Number(buyerSnap.data()?.buyerWalletBalance ?? buyerSnap.data()?.walletBalance ?? 0) || 0,
         );
+        const nextBuyerBal = Math.round((curBal + amt) * 100) / 100;
         tx.update(buyerRef, {
-          buyerWalletBalance: Math.round((curBal + amt) * 100) / 100,
+          buyerWalletBalance: nextBuyerBal,
           updatedAt: now,
         });
         const rTxId = `WTX-REFUND-${orderId}`;
-        tx.set(adminDb.doc(`wallet_transactions/${rTxId}`), {
-          id: rTxId,
-          userId: order.buyerId,
-          walletType: 'buyer',
-          type: 'refund',
-          amount: amt,
-          method: String(order.paymentMethod || 'buyer_wallet'),
-          note: `Refund for order #${orderId}`,
-          status: 'completed',
-          createdAt: now,
-        });
+        tx.set(
+          adminDb.doc(`wallet_transactions/${rTxId}`),
+          buildServerLedgerEntry({
+            id: rTxId,
+            userId: order.buyerId,
+            walletType: 'buyer',
+            type: 'refund',
+            amount: amt,
+            previousBalance: curBal,
+            newBalance: nextBuyerBal,
+            orderId,
+            relatedId: orderId,
+            adminId: admin.uid,
+            method: String(order.paymentMethod || 'buyer_wallet'),
+            note: `Refund for order #${orderId}`,
+            status: 'completed',
+            createdAt: now,
+          }),
+        );
         refundedAmount = amt;
       }
     }
@@ -1404,8 +1552,9 @@ export const adminUpdateOrderStatus = onCall({ maxInstances: 10 }, async (reques
       const so = d.data() || {};
       if (so.sellerOwnerId) sellerOwnerSet.add(String(so.sellerOwnerId));
     }
+    const shouldReverseSellers = nextStatus === 'cancelled' || nextStatus === 'refunded';
     const sellerUserSnaps =
-      nextStatus === 'delivered' && isPaymentCleared
+      (nextStatus === 'delivered' && isPaymentCleared) || shouldReverseSellers
         ? await Promise.all(
             Array.from(sellerOwnerSet).map((oid) => tx.get(adminDb.doc(`users/${oid}`))),
           )
@@ -1426,7 +1575,50 @@ export const adminUpdateOrderStatus = onCall({ maxInstances: 10 }, async (reques
           : {}),
         updatedAt: now,
       };
-      if (
+      if (shouldReverseSellers) {
+        const ownerId = String(so.sellerOwnerId || '');
+        const rev = computeSellerEarningReversal({
+          sellerWalletBalance: sellerUserMap.get(ownerId) ?? 0,
+          creditedNetAmount: Number(so.sellerNetAmount || 0),
+          sellerWalletCredited: so.sellerWalletCredited === true,
+          sellerWalletReversed: so.sellerWalletReversed === true,
+        });
+        if (rev.shouldReverse && ownerId && sellerUserMap.has(ownerId)) {
+          sellerUserMap.set(ownerId, rev.newBalance);
+          tx.update(adminDb.doc(`users/${ownerId}`), {
+            sellerWalletBalance: rev.newBalance,
+            updatedAt: now,
+          });
+          const revId = `WTX-REVERSAL-${d.id}`;
+          tx.set(
+            adminDb.doc(`wallet_transactions/${revId}`),
+            buildServerLedgerEntry({
+              id: revId,
+              userId: ownerId,
+              walletType: 'seller',
+              type: 'seller_reversal',
+              amount: rev.debitedAmount,
+              previousBalance: rev.previousBalance,
+              newBalance: rev.newBalance,
+              orderId,
+              sellerOrderId: d.id,
+              relatedId: orderId,
+              adminId: admin.uid,
+              method: 'escrow',
+              note:
+                rev.shortfallAmount > 0
+                  ? `Reversal for ${nextStatus} order #${orderId} (shortfall PKR ${rev.shortfallAmount} already withdrawn)`
+                  : `Reversal for ${nextStatus} order #${orderId}`,
+              status: 'completed',
+              createdAt: now,
+            }),
+          );
+          soPatch.sellerWalletReversed = true;
+          soPatch.sellerWalletReversedAt = now;
+          if (rev.shortfallAmount > 0) soPatch.reversalShortfall = rev.shortfallAmount;
+        }
+        soPatch.settlementStatus = nextStatus === 'refunded' ? 'reversed' : 'cancelled';
+      } else if (
         nextStatus === 'delivered' &&
         isPaymentCleared &&
         so.sellerWalletCredited !== true &&
@@ -1443,19 +1635,29 @@ export const adminUpdateOrderStatus = onCall({ maxInstances: 10 }, async (reques
             updatedAt: now,
           });
           const earnId = `WTX-EARN-${d.id}`;
-          tx.set(adminDb.doc(`wallet_transactions/${earnId}`), {
-            id: earnId,
-            userId: so.sellerOwnerId,
-            walletType: 'seller',
-            type: 'seller_earning',
-            amount: netAmt,
-            method: 'escrow',
-            note: `Delivered order #${orderId}`,
-            status: 'completed',
-            createdAt: now,
-          });
+          tx.set(
+            adminDb.doc(`wallet_transactions/${earnId}`),
+            buildServerLedgerEntry({
+              id: earnId,
+              userId: String(so.sellerOwnerId),
+              walletType: 'seller',
+              type: 'seller_earning',
+              amount: netAmt,
+              previousBalance: curBal,
+              newBalance: nextBal,
+              orderId,
+              sellerOrderId: d.id,
+              relatedId: orderId,
+              adminId: admin.uid,
+              method: order.paymentMethod === 'cod' ? 'cod' : 'escrow',
+              note: `Delivered order #${orderId}`,
+              status: 'completed',
+              createdAt: now,
+            }),
+          );
           soPatch.sellerWalletCredited = true;
           soPatch.sellerWalletCreditedAt = now;
+          soPatch.settlementStatus = 'credited';
         }
       }
       if (restoredSellerOrderIds.has(d.id)) {
@@ -1603,24 +1805,34 @@ export const sellerUpdateFulfillment = onCall({ maxInstances: 10 }, async (reque
         const netAmt = Math.max(0, Number(so.sellerNetAmount || 0));
         if (netAmt > 0) {
           const curBal = Math.max(0, Number(sellerUserSnap.data()?.sellerWalletBalance || 0));
+          const nextBal = Math.round((curBal + netAmt) * 100) / 100;
           tx.update(sellerUserSnap.ref, {
-            sellerWalletBalance: Math.round((curBal + netAmt) * 100) / 100,
+            sellerWalletBalance: nextBal,
             updatedAt: now,
           });
           const earnId = `WTX-EARN-${sellerOrderId}`;
-          tx.set(adminDb.doc(`wallet_transactions/${earnId}`), {
-            id: earnId,
-            userId: uid,
-            walletType: 'seller',
-            type: 'seller_earning',
-            amount: netAmt,
-            method: 'escrow',
-            note: `Delivered order #${so.orderId}`,
-            status: 'completed',
-            createdAt: now,
-          });
+          tx.set(
+            adminDb.doc(`wallet_transactions/${earnId}`),
+            buildServerLedgerEntry({
+              id: earnId,
+              userId: uid,
+              walletType: 'seller',
+              type: 'seller_earning',
+              amount: netAmt,
+              previousBalance: curBal,
+              newBalance: nextBal,
+              orderId: String(so.orderId || ''),
+              sellerOrderId,
+              relatedId: String(so.orderId || sellerOrderId),
+              method: parentOrder.paymentMethod === 'cod' ? 'cod' : 'escrow',
+              note: `Delivered order #${so.orderId}`,
+              status: 'completed',
+              createdAt: now,
+            }),
+          );
           patch.sellerWalletCredited = true;
           patch.sellerWalletCreditedAt = now;
+          patch.settlementStatus = 'credited';
           creditedAmount = netAmt;
         }
       }
@@ -1683,46 +1895,139 @@ export const adminProcessRefund = onCall({ maxInstances: 10 }, async (request) =
     let refundedAmount = 0;
 
     if (approve) {
-      if (order.buyerWalletRefunded !== true && order.paymentStatus === 'paid' && order.buyerId) {
+      const requestedRefundAmt =
+        typeof data.refundAmount === 'number' && Number.isFinite(data.refundAmount)
+          ? data.refundAmount
+          : undefined;
+      const refundCheck = validateRefundAmount({
+        orderGrandTotal: Number(order.grandTotal || 0),
+        paymentStatus: String(order.paymentStatus || ''),
+        alreadyRefunded: order.buyerWalletRefunded === true,
+        requestedAmount: requestedRefundAmt,
+      });
+
+      if (order.buyerWalletRefunded === true || order.paymentStatus === 'refunded') {
+        throw new HttpsError('failed-precondition', 'This order has already been refunded.');
+      }
+
+      if (requestedRefundAmt !== undefined && order.paymentStatus === 'paid' && !refundCheck.allowed) {
+        throw new HttpsError('invalid-argument', refundCheck.reason || 'Invalid refund amount.');
+      }
+
+      if (refundCheck.allowed && order.buyerId) {
         const buyerRef = adminDb.doc(`users/${order.buyerId}`);
         const buyerSnap = await tx.get(buyerRef);
-        const amt = Math.max(0, Number(order.grandTotal || 0));
+        const amt = refundCheck.refundAmount;
         if (buyerSnap.exists && amt > 0) {
           const curBal = Math.max(
             0,
             Number(buyerSnap.data()?.buyerWalletBalance ?? buyerSnap.data()?.walletBalance ?? 0) || 0,
           );
+          const nextBuyerBal = Math.round((curBal + amt) * 100) / 100;
           tx.update(buyerRef, {
-            buyerWalletBalance: Math.round((curBal + amt) * 100) / 100,
+            buyerWalletBalance: nextBuyerBal,
             updatedAt: now,
           });
           const txId = `WTX-REFUND-${orderId}`;
-          tx.set(adminDb.doc(`wallet_transactions/${txId}`), {
-            id: txId,
-            userId: order.buyerId,
-            walletType: 'buyer',
-            type: 'refund',
-            amount: amt,
-            method: String(order.paymentMethod || 'buyer_wallet'),
-            ...(refundReferenceId ? { adminTid: refundReferenceId } : {}),
-            note: `Refund approved for order #${orderId}`,
-            status: 'completed',
-            createdAt: now,
-          });
+          const finalRef = refundReferenceId || `WALLET-REF-${orderId}`;
+          tx.set(
+            adminDb.doc(`wallet_transactions/${txId}`),
+            buildServerLedgerEntry({
+              id: txId,
+              userId: String(order.buyerId),
+              walletType: 'buyer',
+              type: 'refund',
+              amount: amt,
+              previousBalance: curBal,
+              newBalance: nextBuyerBal,
+              orderId,
+              relatedId: disputeId || orderId,
+              adminId: admin.uid,
+              method: String(order.paymentMethod || 'buyer_wallet'),
+              adminTid: finalRef,
+              note: note || `Refund approved for order #${orderId}`,
+              status: 'completed',
+              createdAt: now,
+            }),
+          );
           refundedAmount = amt;
+        }
+      }
+
+      // Reverse any previously credited seller earnings cleanly (prevent negative balance)
+      const sellerOwners = new Set<string>();
+      for (const d of soSnap.docs) {
+        const so = d.data() || {};
+        if (so.sellerOwnerId && so.sellerWalletCredited === true && so.sellerWalletReversed !== true) {
+          sellerOwners.add(String(so.sellerOwnerId));
+        }
+      }
+      const sellerSnaps = sellerOwners.size > 0
+        ? await Promise.all(Array.from(sellerOwners).map((oid) => tx.get(adminDb.doc(`users/${oid}`))))
+        : [];
+      const sellerBalMap = new Map<string, number>();
+      for (const sSnap of sellerSnaps) {
+        if (sSnap.exists) {
+          sellerBalMap.set(sSnap.id, Math.max(0, Number(sSnap.data()?.sellerWalletBalance || 0)));
         }
       }
 
       tx.update(orderRef, {
         orderStatus: 'refunded',
-        ...(order.paymentStatus === 'paid' || refundedAmount > 0 ? { paymentStatus: 'refunded' } : {}),
-        buyerWalletRefunded: true,
+        ...(refundedAmount > 0 ? { paymentStatus: 'refunded', buyerWalletRefunded: true, refundedAmount } : {}),
         updatedAt: now,
       });
       for (const d of soSnap.docs) {
-        tx.update(d.ref, { fulfillmentStatus: 'refunded', updatedAt: now });
+        const so = d.data() || {};
+        const soPatch: Record<string, unknown> = {
+          fulfillmentStatus: 'refunded',
+          settlementStatus: 'reversed',
+          updatedAt: now,
+        };
+        const ownerId = String(so.sellerOwnerId || '');
+        const rev = computeSellerEarningReversal({
+          sellerWalletBalance: sellerBalMap.get(ownerId) ?? 0,
+          creditedNetAmount: Number(so.sellerNetAmount || 0),
+          sellerWalletCredited: so.sellerWalletCredited === true,
+          sellerWalletReversed: so.sellerWalletReversed === true,
+        });
+        if (rev.shouldReverse && ownerId && sellerBalMap.has(ownerId)) {
+          sellerBalMap.set(ownerId, rev.newBalance);
+          tx.update(adminDb.doc(`users/${ownerId}`), {
+            sellerWalletBalance: rev.newBalance,
+            updatedAt: now,
+          });
+          const revId = `WTX-REVERSAL-${d.id}`;
+          tx.set(
+            adminDb.doc(`wallet_transactions/${revId}`),
+            buildServerLedgerEntry({
+              id: revId,
+              userId: ownerId,
+              walletType: 'seller',
+              type: 'seller_reversal',
+              amount: rev.debitedAmount,
+              previousBalance: rev.previousBalance,
+              newBalance: rev.newBalance,
+              orderId,
+              sellerOrderId: d.id,
+              relatedId: disputeId || orderId,
+              adminId: admin.uid,
+              method: 'escrow',
+              note:
+                rev.shortfallAmount > 0
+                  ? `Refund reversal for order #${orderId} (shortfall PKR ${rev.shortfallAmount} already withdrawn)`
+                  : `Refund reversal for order #${orderId}`,
+              status: 'completed',
+              createdAt: now,
+            }),
+          );
+          soPatch.sellerWalletReversed = true;
+          soPatch.sellerWalletReversedAt = now;
+          if (rev.shortfallAmount > 0) soPatch.reversalShortfall = rev.shortfallAmount;
+        }
+        tx.update(d.ref, soPatch);
       }
-      if (refundedAmount > 0 || order.paymentStatus === 'paid') {
+      if (refundedAmount > 0) {
         const paymentTxId = `PTX-${orderId}`.slice(0, 128);
         tx.set(
           adminDb.doc(`paymentTransactions/${paymentTxId}`),
@@ -2352,3 +2657,150 @@ export const onSellerRequestCreatedNotifyAdmin = onDocumentCreated(
     ]);
   },
 );
+
+// =========================================================================
+// Explicit Admin COD Cash Reconciliation
+// =========================================================================
+export const adminReconcileCodOrder = onCall({ maxInstances: 10 }, async (request) => {
+  const admin = await requireAdmin(
+    request,
+    ['super_admin', 'finance_manager', 'operations_admin', 'order_manager'],
+    'orders',
+  );
+  const data = (request.data || {}) as Record<string, unknown>;
+  const orderId = String(data.orderId || '');
+  const note = cleanText(data.note || '', 400);
+
+  if (!isValidId(orderId)) {
+    throw new HttpsError('invalid-argument', 'Valid orderId is required.');
+  }
+
+  const orderRef = adminDb.doc(`orders/${orderId}`);
+  const outcome = await adminDb.runTransaction(async (tx) => {
+    const [orderSnap, soSnap] = await Promise.all([
+      tx.get(orderRef),
+      tx.get(adminDb.collection('sellerOrders').where('orderId', '==', orderId)),
+    ]);
+    if (!orderSnap.exists) {
+      throw new HttpsError('not-found', 'Order not found.');
+    }
+    const order = orderSnap.data() || {};
+    if (String(order.paymentMethod || '').toLowerCase() !== 'cod') {
+      throw new HttpsError('failed-precondition', 'Only Cash on Delivery orders can be COD-reconciled.');
+    }
+    if (order.orderStatus === 'cancelled' || order.orderStatus === 'refunded') {
+      throw new HttpsError('failed-precondition', 'Cannot reconcile a cancelled or refunded order.');
+    }
+
+    const now = new Date().toISOString();
+    const ownerIds = new Set<string>();
+    for (const d of soSnap.docs) {
+      const so = d.data() || {};
+      if (so.sellerOwnerId && so.fulfillmentStatus !== 'cancelled' && so.sellerWalletCredited !== true) {
+        ownerIds.add(String(so.sellerOwnerId));
+      }
+    }
+    const ownerSnaps = ownerIds.size > 0
+      ? await Promise.all(Array.from(ownerIds).map((oid) => tx.get(adminDb.doc(`users/${oid}`))))
+      : [];
+    const ownerBalMap = new Map<string, number>();
+    for (const sSnap of ownerSnaps) {
+      if (sSnap.exists) {
+        ownerBalMap.set(sSnap.id, Math.max(0, Number(sSnap.data()?.sellerWalletBalance || 0)));
+      }
+    }
+
+    let creditedSellers = 0;
+    for (const d of soSnap.docs) {
+      const so = d.data() || {};
+      if (so.fulfillmentStatus === 'cancelled' || so.fulfillmentStatus === 'refunded') continue;
+      const patch: Record<string, unknown> = {
+        paymentStatus: 'paid',
+        codReconciled: true,
+        codReconciledBy: admin.email || admin.uid,
+        codReconciledAt: now,
+        updatedAt: now,
+      };
+      const ownerId = String(so.sellerOwnerId || '');
+      const netAmt = Math.max(0, Number(so.sellerNetAmount || 0));
+      if (so.sellerWalletCredited !== true && netAmt > 0 && ownerId && ownerBalMap.has(ownerId)) {
+        const curBal = ownerBalMap.get(ownerId) || 0;
+        const nextBal = Math.round((curBal + netAmt) * 100) / 100;
+        ownerBalMap.set(ownerId, nextBal);
+        tx.update(adminDb.doc(`users/${ownerId}`), {
+          sellerWalletBalance: nextBal,
+          updatedAt: now,
+        });
+        const earnId = `WTX-EARN-${d.id}`;
+        tx.set(
+          adminDb.doc(`wallet_transactions/${earnId}`),
+          buildServerLedgerEntry({
+            id: earnId,
+            userId: ownerId,
+            walletType: 'seller',
+            type: 'seller_earning',
+            amount: netAmt,
+            previousBalance: curBal,
+            newBalance: nextBal,
+            orderId,
+            sellerOrderId: d.id,
+            relatedId: orderId,
+            adminId: admin.uid,
+            method: 'cod',
+            note: note || `COD reconciled & released for order #${orderId}`,
+            status: 'completed',
+            createdAt: now,
+          }),
+        );
+        patch.sellerWalletCredited = true;
+        patch.sellerWalletCreditedAt = now;
+        patch.settlementStatus = 'credited';
+        creditedSellers += 1;
+      }
+      tx.update(d.ref, patch);
+    }
+
+    tx.update(orderRef, {
+      paymentStatus: 'paid',
+      codReconciled: true,
+      codReconciledBy: admin.email || admin.uid,
+      codReconciledAt: now,
+      ...(note ? { codCollectionNote: note } : {}),
+      updatedAt: now,
+    });
+
+    const ptxId = `PTX-${orderId}`.slice(0, 128);
+    tx.set(
+      adminDb.doc(`paymentTransactions/${ptxId}`),
+      {
+        id: ptxId,
+        orderId,
+        buyerId: String(order.buyerId || ''),
+        paymentMethod: 'cod',
+        provider: 'cod',
+        amountPKR: Math.round(Math.max(0, Number(order.grandTotal || 0))),
+        currency: String(order.currency || 'PKR'),
+        status: 'paid',
+        verifiedBy: admin.email || admin.uid,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+
+    return { creditedSellers };
+  });
+
+  await writeActivityLog({
+    adminId: admin.uid,
+    adminEmail: admin.email,
+    adminRole: admin.role,
+    action: 'cod_reconciled',
+    module: 'orders',
+    targetType: 'order',
+    targetId: orderId,
+    details: `COD cash reconciled for order ${orderId} (credited ${outcome.creditedSellers} seller sub-order(s)). ${note}`,
+  });
+
+  return { ok: true, orderId, codReconciled: true, creditedSellers: outcome.creditedSellers };
+});
+

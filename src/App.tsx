@@ -8,7 +8,7 @@ import { SimplePageHeader } from './components/SimplePageHeader';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { QuickViewModal } from './components/QuickViewModal';
-import { OfflineDownloadModal, OfflineStatusBanner } from './components/OfflineCenter';
+import { OfflineDownloadModal } from './components/OfflineCenter';
 import { HomePage } from './pages/HomePage';
 
 const loadCategoryPage = () =>
@@ -49,12 +49,23 @@ const ForgotPasswordPage = lazy(() =>
   loadAuthPages().then((m) => ({ default: m.ForgotPasswordPage })),
 );
 
-const RouteLoadingFallback: React.FC = () => (
-  <div className="min-h-[55vh] flex flex-col items-center justify-center gap-3 px-4 py-16">
-    <div className="w-8 h-8 rounded-full border-3 border-[#0B5ED7]/20 border-t-[#0B5ED7] animate-spin" />
-    <span className="text-xs font-medium text-slate-500">Loading page...</span>
-  </div>
-);
+import { BrandLogoMark } from './components/BrandLogoMark';
+
+const RouteLoadingFallback: React.FC = () => {
+  const { websiteName } = useSiteConfig();
+  return (
+    <div className="min-h-[55vh] flex flex-col items-center justify-center gap-3 px-4 py-16">
+      <div className="flex items-center gap-2.5">
+        <BrandLogoMark className="w-10 h-10 rounded-xl" textClassName="text-lg font-display font-extrabold" />
+        <span className="font-display font-extrabold text-lg text-slate-900 tracking-tight">
+          {websiteName}
+        </span>
+      </div>
+      <div className="w-7 h-7 rounded-full border-3 border-[#0B5ED7]/20 border-t-[#0B5ED7] animate-spin" />
+      <span className="text-xs font-medium text-slate-500">Loading {websiteName}...</span>
+    </div>
+  );
+};
 
 const MarketplaceShell: React.FC = () => {
   const { view, toast, darkMode, firebaseUser, isAdmin, hasSellerRole, sellerStatus, networkStatus } =
@@ -165,7 +176,7 @@ const MarketplaceShell: React.FC = () => {
       )}
 
       <main
-        className={`flex-1 ${!isStandaloneAdmin ? 'pb-20' : ''}`}
+        className={`flex-1 ${!isStandaloneAdmin ? 'pb-20 min-[769px]:pb-0' : ''}`}
         style={
           isStandaloneRoleShell
             ? undefined
@@ -190,13 +201,12 @@ const MarketplaceShell: React.FC = () => {
       {!isStandaloneRoleShell && isHomePage && <Footer />}
       {!isStandaloneAdmin && <MobileBottomNav />}
       {!isStandaloneRoleShell && <QuickViewModal />}
-      <OfflineStatusBanner />
       <OfflineDownloadModal />
 
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-20 left-4 right-4 sm:left-auto z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium flex items-start gap-2.5 sm:max-w-sm ${
+          className={`fixed bottom-20 min-[769px]:bottom-6 left-4 right-4 sm:left-auto z-50 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium flex items-start gap-2.5 sm:max-w-sm ${
             toast.type === 'error'
               ? 'bg-red-50 border-red-200 text-red-800'
               : toast.type === 'info'

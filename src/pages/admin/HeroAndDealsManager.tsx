@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import {
   DEFAULT_DEALS_SLIDER_CONFIG,
   DEFAULT_HERO_SLIDER_CONFIG,
@@ -54,6 +55,7 @@ const ImageHostConfigBar: React.FC<{
   onQuickDirectUpload?: (file: File) => Promise<void> | void;
   quickUploading?: boolean;
 }> = ({ settings, onChange, showToast, onQuickDirectUpload, quickUploading }) => {
+  const { websiteName } = useSiteConfig();
   const [status, setStatus] = useState({ cloudinaryServerReady: false, imgbbServerReady: false });
   const [saving, setSaving] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -85,7 +87,7 @@ const ImageHostConfigBar: React.FC<{
     if (nextProvider === 'abbasihub_direct') {
       try {
         await saveImageHostSettings(nextSettings);
-        showToast('Provider Changed to AbbasiHub Direct Upload - Saved', 'success');
+        showToast(`Provider Changed to ${websiteName} Direct Upload - Saved`, 'success');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Could not save provider selection.', 'error');
       }
@@ -99,12 +101,12 @@ const ImageHostConfigBar: React.FC<{
           <div className="text-xs font-bold text-[#0B5ED7] flex items-center gap-1.5">
             <CloudUpload className="w-4 h-4" />
             {isDirectMode
-              ? 'AbbasiHub Built-in Banner Storage (Zero External Service / Zero Blaze Billing)'
+              ? `${websiteName} Built-in Banner Storage (Zero External Service / Zero Blaze Billing)`
               : 'Free-Plan Image Hosting Provider (Zero Firebase Storage / Zero Blaze Billing)'}
           </div>
           <p className="text-[11px] text-slate-600 mt-0.5">
             {isDirectMode
-              ? 'Image will be saved directly inside AbbasiHub - No external account needed. Image will be compressed to under 800KB automatically.'
+              ? `Image will be saved directly inside ${websiteName} - No external account needed. Image will be compressed to under 800KB automatically.`
               : 'Uploaded banners are optimized and stored externally. Only permanent HTTPS URLs are saved in Firestore (never base64).'}
           </p>
         </div>
@@ -132,7 +134,7 @@ const ImageHostConfigBar: React.FC<{
             <option value="cloudinary">Cloudinary (Free Tier / Unsigned Preset)</option>
             <option value="custom_url">Direct Permanent HTTPS URL Only</option>
             <option value="abbasihub_direct">
-              AbbasiHub Direct Upload (Built-in, No Cloudinary / No ImgBB / No Link Needed)
+              {websiteName} Direct Upload (Built-in, No Cloudinary / No ImgBB / No Link Needed)
             </option>
           </select>
         </div>
@@ -226,7 +228,7 @@ const ImageHostConfigBar: React.FC<{
               <span className="font-semibold text-slate-800 block sm:inline">
                 Drag &amp; drop an image here or select from gallery.
               </span>{' '}
-              Image will be saved directly inside AbbasiHub - No external account needed. Image will be compressed to under 800KB automatically.
+              Image will be saved directly inside {websiteName} - No external account needed. Image will be compressed to under 800KB automatically.
             </div>
           </div>
         </div>
@@ -250,6 +252,7 @@ const ImageHostConfigBar: React.FC<{
 // HERO SECTION MANAGEMENT
 // =========================================================================
 export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, onLog, showToast }) => {
+  const { websiteName } = useSiteConfig();
   const [config, setConfig] = useState<HeroSliderConfig>(DEFAULT_HERO_SLIDER_CONFIG);
   const [hostSettings, setHostSettings] = useState<ImageHostSettings>(DEFAULT_IMAGE_HOST_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -645,7 +648,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                   <div className="space-y-1.5">
                     <label className="text-[11px] font-bold text-slate-700">
                       {isDirectMode
-                        ? 'Desktop Banner Image (AbbasiHub Direct Upload) *'
+                        ? `Desktop Banner Image (${websiteName} Direct Upload) *`
                         : 'Desktop Banner Image URL (HTTPS Required) *'}
                     </label>
                     <div className="flex gap-2">
@@ -688,7 +691,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                         />
                         <div className="text-[11px] text-slate-600">
                           {isBase64Preview
-                            ? `Built-in AbbasiHub Base64 Preview (${Math.round(getDataUrlByteSize(slide.desktopImageUrl) / 1024)} KB)`
+                            ? `Built-in ${websiteName} Base64 Preview (${Math.round(getDataUrlByteSize(slide.desktopImageUrl) / 1024)} KB)`
                             : 'External Banner Preview'}
                         </div>
                       </div>
@@ -770,7 +773,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                     <input
                       value={slide.highlightedText || ''}
                       onChange={(e) => updateSlide(slide.id, { highlightedText: e.target.value })}
-                      placeholder="e.g. ABBASIHUB"
+                      placeholder={`e.g. ${websiteName}`}
                       className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
                     />
                   </div>
@@ -844,6 +847,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
 // TODAY'S DEAL MANAGEMENT
 // =========================================================================
 export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, onLog, showToast }) => {
+  const { websiteName } = useSiteConfig();
   const [config, setConfig] = useState<DealsSliderConfig>(DEFAULT_DEALS_SLIDER_CONFIG);
   const [hostSettings, setHostSettings] = useState<ImageHostSettings>(DEFAULT_IMAGE_HOST_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -1259,7 +1263,7 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                   <div className="sm:col-span-2 lg:col-span-3 space-y-1">
                     <label className="text-[11px] font-semibold text-slate-600 block">
                       {hostSettings.provider === 'abbasihub_direct'
-                        ? 'Deal Banner Image (AbbasiHub Direct Upload — Optional)'
+                        ? `Deal Banner Image (${websiteName} Direct Upload — Optional)`
                         : 'Deal Banner Image URL (Optional, HTTPS Only)'}
                     </label>
                     <div className="flex gap-2">

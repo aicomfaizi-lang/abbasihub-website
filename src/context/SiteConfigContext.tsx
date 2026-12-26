@@ -1,8 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { HERO_BANNER_IMAGE, INITIAL_CATEGORIES } from '../data/catalog';
 import { db } from '../lib/firebase';
 import { OFFICIAL_SUPPORT_EMAIL, resolveSupportEmail } from '../lib/supportContact';
+import {
+  DEFAULT_WEBSITE_NAME,
+  DEFAULT_WEBSITE_TAGLINE,
+  WEBSITE_BRAND_STORAGE_KEY,
+  WEBSITE_TAGLINE_STORAGE_KEY,
+  buildInitialFaviconDataUrl,
+  getWebsiteInitial,
+  replaceBrandDisplayName,
+  resolveWebsiteName,
+  resolveWebsiteTagline,
+} from '../lib/websiteBranding';
 import {
   DEFAULT_FOOTER_SETTINGS,
   FOOTER_SETTINGS_STORAGE_KEY,
@@ -89,7 +100,7 @@ const STORAGE_KEY = 'abbasihub_site_config_v1';
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
   header: {
-    logoText: 'ABBASIHUB',
+    logoText: DEFAULT_WEBSITE_NAME,
     logoImage: '',
     menuLinks: [
       { id: 'home', label: 'Home', href: '#home' },
@@ -117,31 +128,12 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   },
   about: {
     title: 'About ABBASIHUB',
-    text: 'ABBASIHUB is Pakistan’s trusted multi-vendor e-commerce marketplace connecting verified independent sellers with shoppers nationwide. Enjoy buyer protection, fast delivery, and Cash on Delivery across Pakistan.',
+    text: 'ABBASIHUB is a trusted global multi-vendor e-commerce marketplace connecting verified independent sellers with shoppers worldwide. Enjoy buyer protection, fast delivery, and secure payments.',
     image: '',
   },
-  testimonials: [
-    {
-      id: 't1',
-      name: 'Ali Raza',
-      text: 'Fast delivery in Islamabad and 100% original electronics. Best marketplace experience!',
-      photo: '',
-    },
-    {
-      id: 't2',
-      name: 'Fatima Khan',
-      text: 'Cash on Delivery worked smoothly and the product quality exceeded my expectations.',
-      photo: '',
-    },
-    {
-      id: 't3',
-      name: 'Usman Tariq',
-      text: 'Great prices and responsive customer support. I order regularly for my family.',
-      photo: '',
-    },
-  ],
+  testimonials: [],
   footer: {
-    aboutText: 'Everything You Need, All in One Place. Shop thousands of products from verified sellers across Pakistan.',
+    aboutText: 'Everything You Need, All in One Place. Shop thousands of products from verified sellers worldwide.',
     address: 'Islamabad, Pakistan',
     phone: '03168703692',
     whatsapp: '03168703692',
@@ -163,6 +155,15 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
 
 interface SiteConfigContextValue {
   config: SiteConfig;
+  websiteName: string;
+  websiteTagline: string;
+  websiteInitial: string;
+  hasCustomTagline: boolean;
+  saveWebsiteBranding: (
+    nextName: string,
+    nextTagline: string,
+    adminEmail?: string,
+  ) => Promise<{ siteName: string; tagline: string }>;
   footerSettings: FooterSettingsConfig;
   setFooterSettingsLocal: (next: FooterSettingsConfig) => void;
   bannerSettings: BannerSettingsConfig;
@@ -174,15 +175,44 @@ interface SiteConfigContextValue {
 
 const SiteConfigContext = createContext<SiteConfigContextValue | null>(null);
 
+function loadInitialWebsiteName(): string {
+  try {
+    return resolveWebsiteName(localStorage.getItem(WEBSITE_BRAND_STORAGE_KEY));
+  } catch {
+    return DEFAULT_WEBSITE_NAME;
+  }
+}
+
+function loadInitialWebsiteTagline(): { value: string; isCustom: boolean } {
+  try {
+    const raw = localStorage.getItem(WEBSITE_TAGLINE_STORAGE_KEY);
+    if (raw === null) return { value: DEFAULT_WEBSITE_TAGLINE, isCustom: false };
+    const clean = resolveWebsiteTagline(raw);
+    return {
+      value: clean || DEFAULT_WEBSITE_TAGLINE,
+      isCustom: Boolean(clean && clean !== DEFAULT_WEBSITE_TAGLINE),
+    };
+  } catch {
+    return { value: DEFAULT_WEBSITE_TAGLINE, isCustom: false };
+  }
+}
+
 function loadInitialConfig(): SiteConfig {
+  const cachedWebsiteName = loadInitialWebsiteName();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_SITE_CONFIG;
+    if (!raw) {
+      return {
+        ...DEFAULT_SITE_CONFIG,
+        header: { ...DEFAULT_SITE_CONFIG.header, logoText: cachedWebsiteName },
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<SiteConfig>;
     return {
       header: {
         ...DEFAULT_SITE_CONFIG.header,
         ...(parsed.header || {}),
+        logoText: cachedWebsiteName || resolveWebsiteName(parsed.header?.logoText),
         menuLinks: parsed.header?.menuLinks?.length
           ? parsed.header.menuLinks
           : DEFAULT_SITE_CONFIG.header.menuLinks,
@@ -191,8 +221,20 @@ function loadInitialConfig(): SiteConfig {
       offerBanner: { ...DEFAULT_SITE_CONFIG.offerBanner, ...(parsed.offerBanner || {}) },
       about: { ...DEFAULT_SITE_CONFIG.about, ...(parsed.about || {}) },
       testimonials: Array.isArray(parsed.testimonials)
-        ? parsed.testimonials
-        : DEFAULT_SITE_CONFIG.testimonials,
+        ? parsed.testimonials.filter((item) => {
+            const id = String(item?.id || '').trim();
+            const name = String(item?.name || '').trim().toLowerCase();
+            const text = String(item?.text || '').trim().toLowerCase();
+            const isLegacySeed =
+              (id === 't1' && name === 'ali raza') ||
+              (id === 't2' && name === 'fatima khan') ||
+              (id === 't3' && name === 'usman tariq') ||
+              text.includes('fast delivery in islamabad and 100% original electronics') ||
+              text.includes('cash on delivery worked smoothly and the product quality exceeded my expectations') ||
+              text.includes('great prices and responsive customer support. i order regularly for my family');
+            return !isLegacySeed;
+          })
+        : [],
       footer: {
         ...DEFAULT_SITE_CONFIG.footer,
         ...(parsed.footer || {}),
@@ -209,7 +251,10 @@ function loadInitialConfig(): SiteConfig {
         : [],
     };
   } catch {
-    return DEFAULT_SITE_CONFIG;
+    return {
+      ...DEFAULT_SITE_CONFIG,
+      header: { ...DEFAULT_SITE_CONFIG.header, logoText: cachedWebsiteName },
+    };
   }
 }
 
@@ -235,6 +280,10 @@ function loadInitialBannerSettings(): BannerSettingsConfig {
 }
 
 export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [websiteName, setWebsiteName] = useState<string>(loadInitialWebsiteName);
+  const [taglineState, setTaglineState] = useState<{ value: string; isCustom: boolean }>(
+    loadInitialWebsiteTagline,
+  );
   const [config, setConfig] = useState<SiteConfig>(loadInitialConfig);
   const [footerSettings, setFooterSettings] = useState<FooterSettingsConfig>(() =>
     loadInitialFooterSettings(loadInitialConfig()),
@@ -250,6 +299,35 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   });
 
+  const applyResolvedBrandLocally = useCallback((rawName?: unknown, rawTagline?: unknown) => {
+    const resolvedName = resolveWebsiteName(typeof rawName === 'string' ? rawName : undefined);
+    const cleanTagline = typeof rawTagline === 'string' ? resolveWebsiteTagline(rawTagline) : '';
+    const hasTag = typeof rawTagline === 'string' && Boolean(cleanTagline) && cleanTagline !== DEFAULT_WEBSITE_TAGLINE;
+    const resolvedTagline = cleanTagline || DEFAULT_WEBSITE_TAGLINE;
+
+    setWebsiteName(resolvedName);
+    setTaglineState({ value: resolvedTagline, isCustom: hasTag });
+    try {
+      localStorage.setItem(WEBSITE_BRAND_STORAGE_KEY, resolvedName);
+      localStorage.setItem(WEBSITE_TAGLINE_STORAGE_KEY, cleanTagline);
+    } catch {
+      // ignore storage errors
+    }
+    setConfig((prev) => {
+      if (prev.header.logoText === resolvedName) return prev;
+      const next: SiteConfig = {
+        ...prev,
+        header: { ...prev.header, logoText: resolvedName },
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   // Apply dynamic theme CSS variables globally so Admin Theme edits update the live site immediately
   useEffect(() => {
     const root = document.documentElement;
@@ -257,6 +335,27 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     root.style.setProperty('--site-btn', config.theme.buttonColor || '#0B5ED7');
     root.style.setProperty('--site-bg', config.theme.backgroundColor || '#F4F6F9');
   }, [config.theme]);
+
+  // Listen to Firestore settings/websiteSettings for live Website Name & Tagline updates
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'websiteSettings'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as { siteName?: unknown; tagline?: unknown };
+        if (typeof data.siteName === 'string' || typeof data.tagline === 'string') {
+          applyResolvedBrandLocally(
+            typeof data.siteName === 'string' ? data.siteName : undefined,
+            typeof data.tagline === 'string' ? data.tagline : undefined,
+          );
+        }
+      },
+      () => {
+        // ignore offline/network errors silently
+      },
+    );
+    return () => unsub();
+  }, [applyResolvedBrandLocally]);
 
   // Listen to Firestore config/marketplace for global brand logo updates across all visitors
   useEffect(() => {
@@ -359,8 +458,50 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => unsub();
   }, []);
 
-  // Automatically update browser favicon, Apple touch icon, and PWA manifest icons when site logo changes
+  // Sync browser tab title, meta tags, JSON-LD, dynamic initial favicon, and PWA manifest globally
   useEffect(() => {
+    const activeName = resolveWebsiteName(websiteName);
+    const activeTagline = taglineState.value || DEFAULT_WEBSITE_TAGLINE;
+    const fullTitle = `${activeName} — Multi-Vendor Marketplace`;
+    const metaDesc = `${activeTagline}. Shop verified independent sellers worldwide on ${activeName} with multi-vendor cart, Cash on Delivery, and secure payments.`;
+
+    document.title = fullTitle;
+
+    const setMetaContent = (selector: string, content: string) => {
+      const el = document.querySelector<HTMLMetaElement>(selector);
+      if (el) el.content = content;
+    };
+
+    setMetaContent('meta[name="description"]', metaDesc);
+    setMetaContent('meta[property="og:site_name"]', activeName);
+    setMetaContent('meta[property="og:title"]', fullTitle);
+    setMetaContent('meta[property="og:description"]', metaDesc);
+    setMetaContent('meta[name="twitter:title"]', fullTitle);
+    setMetaContent('meta[name="twitter:description"]', metaDesc);
+    setMetaContent('meta[name="apple-mobile-web-app-title"]', activeName);
+
+    const ldScript = document.querySelector<HTMLScriptElement>('script[type="application/ld+json"]');
+    if (ldScript) {
+      ldScript.textContent = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'WebSite',
+            name: activeName,
+            alternateName: `${activeName} Multi-Vendor Marketplace`,
+            description: `${activeTagline}. Multi-vendor e-commerce marketplace.`,
+          },
+          {
+            '@type': 'OnlineStore',
+            name: activeName,
+            description: `Multi-vendor online marketplace on ${activeName} with independent seller storefronts and global shipping.`,
+            areaServed: 'Worldwide',
+            currenciesAccepted: 'PKR, USD, AED, SAR',
+          },
+        ],
+      });
+    }
+
     const logoUrl = (config.header.logoImage || '').trim();
     const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     const appleIconLink = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
@@ -370,7 +511,7 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         iconLink.href = logoUrl;
       } else {
         iconLink.type = 'image/svg+xml';
-        iconLink.href = '/icon.svg';
+        iconLink.href = buildInitialFaviconDataUrl(activeName, config.theme.mainColor);
       }
     }
     if (appleIconLink) {
@@ -380,7 +521,7 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     let createdManifestLink = false;
 
-    if (logoUrl) {
+    if (logoUrl || activeName !== DEFAULT_WEBSITE_NAME || taglineState.isCustom) {
       if (!manifestLink) {
         manifestLink = document.createElement('link');
         manifestLink.rel = 'manifest';
@@ -388,18 +529,19 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         createdManifestLink = true;
       }
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      const resolvedIcon =
-        logoUrl.startsWith('http://') ||
-        logoUrl.startsWith('https://') ||
-        logoUrl.startsWith('data:')
+      const resolvedIcon = logoUrl
+        ? logoUrl.startsWith('http://') ||
+          logoUrl.startsWith('https://') ||
+          logoUrl.startsWith('data:')
           ? logoUrl
-          : `${origin}${logoUrl.startsWith('/') ? '' : '/'}${logoUrl}`;
+          : `${origin}${logoUrl.startsWith('/') ? '' : '/'}${logoUrl}`
+        : buildInitialFaviconDataUrl(activeName, config.theme.mainColor);
+      const iconType = logoUrl ? 'image/png' : 'image/svg+xml';
       const dynamicManifest = {
         id: `${origin}/`,
-        name: `${config.header.logoText || 'ABBASIHUB'} — Multi-Vendor Marketplace`,
-        short_name: config.header.logoText || 'ABBASIHUB',
-        description:
-          'Everything You Need, All in One Place. Offline-ready multi-vendor marketplace.',
+        name: fullTitle,
+        short_name: activeName,
+        description: `${activeTagline}. Offline-ready multi-vendor marketplace.`,
         theme_color: config.theme.mainColor || '#0B5ED7',
         background_color: config.theme.backgroundColor || '#F4F6F9',
         display: 'standalone',
@@ -407,29 +549,69 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         start_url: `${origin}/`,
         scope: `${origin}/`,
         icons: [
-          { src: resolvedIcon, sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: resolvedIcon, sizes: '512x512', type: 'image/png', purpose: 'any' },
-          { src: resolvedIcon, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: resolvedIcon, sizes: '192x192', type: iconType, purpose: 'any' },
+          { src: resolvedIcon, sizes: '512x512', type: iconType, purpose: 'any' },
+          { src: resolvedIcon, sizes: '512x512', type: iconType, purpose: 'maskable' },
         ],
       };
       manifestLink.href = `data:application/manifest+json;charset=utf-8,${encodeURIComponent(
         JSON.stringify(dynamicManifest),
       )}`;
     } else if (manifestLink) {
-      if (
-        manifestLink.href.startsWith('blob:') ||
-        manifestLink.href.startsWith('data:')
-      ) {
+      if (manifestLink.href.startsWith('blob:') || manifestLink.href.startsWith('data:')) {
         manifestLink.href = '/manifest.webmanifest';
       }
     }
 
     return () => {
-      if (createdManifestLink && manifestLink?.parentNode && !logoUrl) {
+      if (createdManifestLink && manifestLink?.parentNode && !logoUrl && activeName === DEFAULT_WEBSITE_NAME) {
         manifestLink.parentNode.removeChild(manifestLink);
       }
     };
-  }, [config.header.logoImage, config.header.logoText, config.theme.backgroundColor, config.theme.mainColor]);
+  }, [
+    websiteName,
+    taglineState,
+    config.header.logoImage,
+    config.theme.backgroundColor,
+    config.theme.mainColor,
+  ]);
+
+  const saveWebsiteBranding = useCallback(
+    async (
+      nextName: string,
+      nextTagline: string,
+      adminEmail = '',
+    ): Promise<{ siteName: string; tagline: string }> => {
+      const resolvedName = resolveWebsiteName(nextName);
+      const cleanTagline = resolveWebsiteTagline(nextTagline);
+      const now = new Date().toISOString();
+
+      await setDoc(
+        doc(db, 'settings', 'websiteSettings'),
+        {
+          siteName: resolvedName,
+          tagline: cleanTagline,
+          updatedAt: now,
+          updatedBy: adminEmail || 'admin',
+        },
+        { merge: true },
+      );
+
+      await setDoc(
+        doc(db, 'config', 'generalSettings'),
+        {
+          siteName: resolvedName,
+          tagline: cleanTagline || DEFAULT_WEBSITE_TAGLINE,
+          updatedAt: now,
+        },
+        { merge: true },
+      ).catch(() => {});
+
+      applyResolvedBrandLocally(resolvedName, cleanTagline);
+      return { siteName: resolvedName, tagline: cleanTagline };
+    },
+    [applyResolvedBrandLocally],
+  );
 
   const updateConfig = useCallback((updater: (prev: SiteConfig) => SiteConfig) => {
     setConfig((prev) => {
@@ -485,7 +667,10 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, []);
 
   const resetConfig = useCallback(() => {
-    setConfig(DEFAULT_SITE_CONFIG);
+    setConfig({
+      ...DEFAULT_SITE_CONFIG,
+      header: { ...DEFAULT_SITE_CONFIG.header, logoText: websiteName },
+    });
     setFooterSettings(DEFAULT_FOOTER_SETTINGS);
     setBannerSettings(DEFAULT_BANNER_SETTINGS);
     setHasCustomEdits(false);
@@ -496,12 +681,35 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch {
       // ignore
     }
-  }, []);
+  }, [websiteName]);
+
+  const resolvedWebsiteName = resolveWebsiteName(websiteName);
+  const websiteInitial = getWebsiteInitial(resolvedWebsiteName);
 
   return (
     <SiteConfigContext.Provider
       value={{
-        config,
+        config: {
+          ...config,
+          header: {
+            ...config.header,
+            logoText: resolvedWebsiteName,
+          },
+          hero: {
+            ...config.hero,
+            title: replaceBrandDisplayName(config.hero.title, resolvedWebsiteName),
+          },
+          about: {
+            ...config.about,
+            title: replaceBrandDisplayName(config.about.title, resolvedWebsiteName),
+            text: replaceBrandDisplayName(config.about.text, resolvedWebsiteName),
+          },
+        },
+        websiteName: resolvedWebsiteName,
+        websiteTagline: taglineState.value,
+        websiteInitial,
+        hasCustomTagline: taglineState.isCustom,
+        saveWebsiteBranding,
         footerSettings,
         setFooterSettingsLocal,
         bannerSettings,

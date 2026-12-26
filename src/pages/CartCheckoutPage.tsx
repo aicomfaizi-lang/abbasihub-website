@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   CheckCircle2,
   Globe,
@@ -15,21 +15,37 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
-import { PAKISTAN_CITIES } from '../data/catalog';
 import { COUNTRIES } from '../data/localization';
+import {
+  findCountryDataExact,
+  formatLocationLine,
+  getCitiesForCountryAndProvince,
+  getCountryAddressPlaceholder,
+  getCountryPostalPlaceholder,
+  getProvincesForCountry,
+} from '../data/worldLocations';
+import { InternationalLocationFields } from '../components/InternationalLocationFields';
+import { PhoneNumberInput } from '../components/PhoneNumberInput';
 import {
   compressPaymentScreenshot,
   getConfiguredManualMethods,
   ManualPaymentMethodId,
 } from '../lib/manualPayments';
 import { resolveCountryPaymentMap } from '../lib/paymentConfig';
-import { CartItem, CountryCode, MarketplaceOrder, PaymentMethod } from '../types/marketplace';
+import { CartItem, CountryCode, MarketplaceOrder, PaymentMethod, UserAddress } from '../types/marketplace';
 import { ManualPaymentAccountBox } from '../components/ManualPaymentAccountBox';
+import { PaymentMethodLogo } from '../components/PaymentMethodLogo';
 import { ProductVisual } from '../components/VisualAssets';
+import {
+  PAYMENT_LOCKED_TOAST,
+  PAYMENT_METHOD_REGISTRY,
+  isPaymentMethodLocked,
+} from '../lib/paymentMethodRegistry';
 import { db } from '../lib/firebase';
 import { getBuyerWalletBalance } from '../lib/walletBalances';
 import { isDemoOrderRecord } from '../data/demoCatalog';
 import { isDemoCartItem } from '../lib/demoModeHelpers';
+import { toInternationalPhone, validateAccountOrCheckoutPhone } from '../lib/phoneValidation';
 
 interface Props {
   mode: 'cart' | 'checkout';
@@ -45,11 +61,14 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
     currency,
     formatCurrency,
     paymentConfig,
+    paymentMethodLocks,
+    paymentMethodLogos,
     navigate,
     updateCartQty,
     removeFromCart,
     firebaseUser,
     userProfile,
+    setPostLoginRedirect,
     placeOrder,
     showToast,
     isOffline,
@@ -58,11 +77,21 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
   } = useMarketplace();
 
   const [buyerName, setBuyerName] = useState(userProfile?.displayName || firebaseUser?.displayName || '');
-  const [buyerPhone, setBuyerPhone] = useState(userProfile?.phone || '');
+  const [buyerEmail, setBuyerEmail] = useState(userProfile?.email || firebaseUser?.email || '');
+  const [buyerPhone, setBuyerPhone] = useState(() => toInternationalPhone(userProfile?.phone) || '');
   const [shippingAddress, setShippingAddress] = useState(userProfile?.address || '');
-  const [city, setCity] = useState(
-    userProfile?.city || (country === 'PK' ? 'Islamabad' : ''),
-  );
+  const [province, setProvince] = useState(() => {
+    if (userProfile?.province) return userProfile.province;
+    if (firebaseUser) {
+      try {
+        return localStorage.getItem(`abbasihub_profile_province_${firebaseUser.uid}`) || '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  });
+  const [city, setCity] = useState(userProfile?.city || '');
   const [postalCode, setPostalCode] = useState(userProfile?.postalCode || '');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('jazzcash');
   const [manualTid, setManualTid] = useState('');
@@ -102,56 +131,125 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
     () => resolveCountryPaymentMap(country, paymentConfig),
     [country, paymentConfig],
   );
-  const isCodEnabled = countryPaymentMap.cod;
+  const isWalletLocked = isPaymentMethodLocked('wallet', paymentMethodLocks);
+  const isCodLocked = isPaymentMethodLocked('cod', paymentMethodLocks);
+  const isCodEnabled = countryPaymentMap.cod && !isCodLocked;
 
   // Strictly show ONLY manual methods saved in Admin Panel > Payment Settings (zero hardcoded numbers)
   const configuredManualMethods = useMemo(
     () => getConfiguredManualMethods(paymentConfig),
     [paymentConfig],
   );
-
-  const selectedManualAccount = useMemo(
-    () => configuredManualMethods.find((m) => m.id === paymentMethod) || null,
-    [configuredManualMethods, paymentMethod],
+  const unlockedManualMethods = useMemo(
+    () => configuredManualMethods.filter((m) => !isPaymentMethodLocked(m.id, paymentMethodLocks)),
+    [configuredManualMethods, paymentMethodLocks],
   );
 
-  // Keep selected paymentMethod valid against live Payment Settings (allow buyer_wallet and COD when enabled)
+  // Additional gateways locked by Admin (PayPal, Apple Pay, Google Pay, Stripe, Raast, etc.)
+  const lockedGatewayMethods = useMemo(
+    () =>
+      PAYMENT_METHOD_REGISTRY.filter((entry) => {
+        if (['wallet', 'cod', 'jazzcash', 'easypaisa', 'bank'].includes(entry.key)) return false;
+        return isPaymentMethodLocked(entry.key, paymentMethodLocks);
+      }),
+    [paymentMethodLocks],
+  );
+
+  const selectedManualAccount = useMemo(
+    () => unlockedManualMethods.find((m) => m.id === paymentMethod) || null,
+    [unlockedManualMethods, paymentMethod],
+  );
+
+  // Keep selected paymentMethod valid against live Payment Settings & Admin Lock states
   useEffect(() => {
-    if (paymentMethod === 'buyer_wallet') return;
+    if (paymentMethod === 'buyer_wallet' && !isWalletLocked) return;
     if (paymentMethod === 'cod' && isCodEnabled) return;
-    if (configuredManualMethods.some((m) => m.id === paymentMethod)) return;
+    if (unlockedManualMethods.some((m) => m.id === paymentMethod)) return;
     if (isCodEnabled) {
       setPaymentMethod('cod');
-    } else if (configuredManualMethods.length > 0) {
-      setPaymentMethod(configuredManualMethods[0].id as PaymentMethod);
+    } else if (unlockedManualMethods.length > 0) {
+      setPaymentMethod(unlockedManualMethods[0].id as PaymentMethod);
+    } else if (firebaseUser && !isWalletLocked) {
+      setPaymentMethod('buyer_wallet');
     }
-  }, [configuredManualMethods, isCodEnabled, paymentMethod]);
+  }, [firebaseUser, isCodEnabled, isWalletLocked, paymentMethod, unlockedManualMethods]);
 
-  // Adjust city when switching between Pakistan and international countries
+  // Keep province & city cleanly aligned when switching between countries
   const handleCountryChange = (nextCountry: CountryCode) => {
     setCountry(nextCountry);
-    if (nextCountry === 'PK') {
-      if (!city || !PAKISTAN_CITIES.includes(city)) {
-        setCity('Islamabad');
+    const meta = COUNTRIES.find((c) => c.code === nextCountry);
+    const countryKey = meta?.name || nextCountry;
+    const provs = getProvincesForCountry(countryKey);
+    if (provs.length > 0) {
+      const matchedProv = provs.find((p) => p.name === province) || provs[0];
+      setProvince(matchedProv.name);
+      if (!matchedProv.cities.includes(city)) {
+        setCity(matchedProv.cities[0] || '');
       }
-    } else if (PAKISTAN_CITIES.includes(city)) {
-      setCity('');
+    } else {
+      setProvince('');
+      const directCities = getCitiesForCountryAndProvince(countryKey, '');
+      if (directCities.length > 0 && !directCities.includes(city)) {
+        setCity(directCities[0]);
+      } else if (directCities.length === 0) {
+        setCity('');
+      }
     }
   };
 
   useEffect(() => {
+    const cachedProv = (() => {
+      if (!firebaseUser) return '';
+      try {
+        return localStorage.getItem(`abbasihub_profile_province_${firebaseUser.uid}`) || '';
+      } catch {
+        return '';
+      }
+    })();
     if (userProfile) {
       setBuyerName((prev) => prev || userProfile.displayName || firebaseUser?.displayName || '');
-      setBuyerPhone((prev) => prev || userProfile.phone || '');
+      setBuyerEmail((prev) => prev || userProfile.email || firebaseUser?.email || '');
+      setBuyerPhone((prev) => prev || toInternationalPhone(userProfile.phone) || '');
       setShippingAddress((prev) => prev || userProfile.address || '');
-      if (country === 'PK') {
-        setCity((prev) => (prev === 'Islamabad' && userProfile.city ? userProfile.city : prev));
-      }
+      setProvince((prev) => prev || userProfile.province || cachedProv || '');
+      setCity((prev) => prev || userProfile.city || '');
       setPostalCode((prev) => prev || userProfile.postalCode || '');
-    } else if (firebaseUser?.displayName) {
+    } else if (firebaseUser) {
       setBuyerName((prev) => prev || firebaseUser.displayName || '');
+      setBuyerEmail((prev) => prev || firebaseUser.email || '');
+      if (cachedProv) setProvince((prev) => prev || cachedProv);
     }
-  }, [country, firebaseUser?.displayName, userProfile]);
+  }, [firebaseUser, userProfile]);
+
+  // Fall back to the user's saved default address book entry if profile address is empty
+  useEffect(() => {
+    if (!firebaseUser || mode !== 'checkout') return;
+    if (userProfile?.address && userProfile.address.trim().length > 0) return;
+    let active = true;
+    void getDocs(query(collection(db, 'users', firebaseUser.uid, 'addresses'), limit(10)))
+      .then((snap) => {
+        if (!active || snap.empty) return;
+        const list = snap.docs.map((d) => d.data() as UserAddress);
+        const preferred = list.find((a) => a.isDefault) || list[0];
+        if (!preferred) return;
+        setBuyerName((prev) => prev || preferred.fullName || '');
+        setBuyerPhone((prev) => prev || toInternationalPhone(preferred.phone) || '');
+        setShippingAddress((prev) => prev || preferred.addressLine || '');
+        if (preferred.country) {
+          const matchedCountry = COUNTRIES.find(
+            (c) => c.name.toLowerCase() === preferred.country!.trim().toLowerCase() || c.code.toLowerCase() === preferred.country!.trim().toLowerCase(),
+          );
+          if (matchedCountry) setCountry(matchedCountry.code);
+        }
+        setProvince((prev) => prev || preferred.province || '');
+        setCity((prev) => prev || preferred.city || '');
+        setPostalCode((prev) => prev || preferred.postalCode || '');
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser, mode, setCountry, userProfile?.address]);
 
   const groupedBySeller = useMemo(() => {
     const map = new Map<string, { sellerName: string; items: CartItem[]; shipping: number; subtotal: number }>();
@@ -173,13 +271,13 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
   const grandTotal = cartSubtotal + cartShipping;
   const hasDemoCartItems = useMemo(() => cart.some((item) => isDemoCartItem(item)), [cart]);
 
-  const isBuyerWalletSelected = paymentMethod === 'buyer_wallet';
+  const isBuyerWalletSelected = paymentMethod === 'buyer_wallet' && !isWalletLocked;
   const isCodSelected = paymentMethod === 'cod' && isCodEnabled;
   const requiresManualProof = !isBuyerWalletSelected && !isCodSelected;
   const hasEnoughBuyerWallet = buyerWalletBalance >= grandTotal && grandTotal > 0;
   const hasEnabledPayment = isBuyerWalletSelected
     ? hasEnoughBuyerWallet
-    : isCodSelected || configuredManualMethods.length > 0;
+    : isCodSelected || unlockedManualMethods.length > 0;
   const manualProofComplete = isBuyerWalletSelected
     ? hasEnoughBuyerWallet
     : isCodSelected
@@ -215,23 +313,38 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
 
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (placing) return;
     if (isOffline) {
       showToast(ap.errNetworkRequired, 'error');
       return;
     }
     if (!firebaseUser) {
-      showToast('Please login to complete checkout.', 'info');
-      navigate('login');
+      setPostLoginRedirect('checkout');
+      showToast('Please login as Buyer to complete checkout.', 'info');
+      navigate('login', { authRole: 'buyer' });
       return;
     }
     if (!buyerName.trim() || !buyerPhone.trim() || !city.trim() || !shippingAddress.trim()) {
       showToast(ap.errCompleteDeliveryFields, 'error');
       return;
     }
+    const checkoutPhoneCheck = validateAccountOrCheckoutPhone(buyerPhone, country, { required: true });
+    if (!checkoutPhoneCheck.valid) {
+      showToast(
+        checkoutPhoneCheck.error || 'Please enter a valid phone number.',
+        'error',
+      );
+      return;
+    }
+    if (isPaymentMethodLocked(paymentMethod, paymentMethodLocks)) {
+      showToast(PAYMENT_LOCKED_TOAST, 'info');
+      return;
+    }
     if (isBuyerWalletSelected) {
       if (!hasEnoughBuyerWallet) {
+        const shortfall = Math.max(0, grandTotal - buyerWalletBalance);
         showToast(
-          `Insufficient Buyer Wallet balance (Available: ${formatCurrency(buyerWalletBalance)}). Please Add Money first.`,
+          `Insufficient Buyer Wallet balance (Available: ${formatCurrency(buyerWalletBalance)}, Needed: ${formatCurrency(grandTotal)}, Shortfall: ${formatCurrency(shortfall)}). Please Add Money first.`,
           'error',
         );
         return;
@@ -254,9 +367,11 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
     try {
       const order = await placeOrder({
         buyerName: buyerName.trim(),
-        buyerPhone: buyerPhone.trim(),
+        buyerEmail: buyerEmail.trim(),
+        buyerPhone: checkoutPhoneCheck.normalized,
         shippingAddress: shippingAddress.trim(),
         city: city.trim(),
+        ...(province.trim() ? { province: province.trim() } : {}),
         country: currentCountryMeta.name,
         postalCode: postalCode.trim(),
         paymentMethod: isBuyerWalletSelected
@@ -298,7 +413,7 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
             {ap.orderIdLabel}: <strong className="font-mono text-slate-900" dir="ltr">{confirmedOrder.id}</strong>
           </p>
           <p className="text-xs text-slate-500 mb-4">
-            {ap.destinationLabel}: <strong>{confirmedOrder.country || currentCountryMeta.name}</strong> · {ap.methodLabel}:{' '}
+            {ap.destinationLabel}: <strong>{formatLocationLine({ city: confirmedOrder.city, province: confirmedOrder.province, country: confirmedOrder.country || currentCountryMeta.name })}</strong> · {ap.methodLabel}:{' '}
             <strong>{localizeMethodLabel(confirmedOrder.paymentMethod)}</strong>
             {confirmedOrder.tid && (
               <>
@@ -454,14 +569,20 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => navigate('login')}
+                    onClick={() => {
+                      setPostLoginRedirect('checkout');
+                      navigate('login', { authRole: 'buyer' });
+                    }}
                     className="h-9 px-4 rounded-lg bg-[#0B5ED7] text-white text-xs font-semibold hover:bg-[#094BB0] cursor-pointer"
                   >
                     Login
                   </button>
                   <button
                     type="button"
-                    onClick={() => navigate('signup')}
+                    onClick={() => {
+                      setPostLoginRedirect('checkout');
+                      navigate('signup', { authRole: 'buyer' });
+                    }}
                     className="h-9 px-4 rounded-lg border border-[#0B5ED7] bg-white text-[#0B5ED7] text-xs font-semibold hover:bg-blue-50 cursor-pointer"
                   >
                     Sign Up
@@ -504,58 +625,54 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                     maxLength={120}
                     value={buyerName}
                     onChange={(e) => setBuyerName(e.target.value)}
-                    placeholder={country === 'PK' ? 'e.g. Ali Hassan' : 'e.g. Alex Morgan'}
+                    placeholder="e.g. Alex Morgan / Ali Hassan"
                     className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number *</label>
-                  <input
-                    required
-                    maxLength={32}
+                  <PhoneNumberInput
+                    id="checkout-phone"
+                    label="Phone Number *"
                     value={buyerPhone}
-                    onChange={(e) => setBuyerPhone(e.target.value)}
-                    placeholder={country === 'PK' ? '03XX-XXXXXXX' : '+1 555-019-2834'}
+                    onChange={setBuyerPhone}
+                    required
+                    compact
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+                  <input
+                    type="email"
+                    maxLength={180}
+                    dir="ltr"
+                    value={buyerEmail}
+                    onChange={(e) => setBuyerEmail(e.target.value)}
+                    placeholder="you@example.com"
                     className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
                   />
                 </div>
-                <div>
+                <InternationalLocationFields
+                  hideCountry
+                  required
+                  idPrefix="checkout"
+                  country={findCountryDataExact(currentCountryMeta.name)?.name || currentCountryMeta.name}
+                  province={province}
+                  city={city}
+                  onChange={(next) => {
+                    setProvince(next.province);
+                    setCity(next.city);
+                  }}
+                />
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {country === 'PK' ? 'City *' : 'City / State *'}
-                  </label>
-                  {country === 'PK' ? (
-                    <select
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7] bg-white"
-                    >
-                      {city && !PAKISTAN_CITIES.includes(city) && (
-                        <option value={city}>{city}</option>
-                      )}
-                      {PAKISTAN_CITIES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      required
-                      maxLength={80}
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder="e.g. New York / Dubai / London / Berlin"
-                      className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
-                    />
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {country === 'PK' ? 'Postal Code' : 'Postal / ZIP Code'}
+                    Postal / ZIP Code
                   </label>
                   <input
                     maxLength={20}
+                    dir="ltr"
                     value={postalCode}
                     onChange={(e) => setPostalCode(e.target.value)}
-                    placeholder={country === 'PK' ? '44000' : 'e.g. 10001 / SW1A 1AA'}
+                    placeholder={getCountryPostalPlaceholder(country)}
                     className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
                   />
                 </div>
@@ -567,11 +684,7 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                     rows={2}
                     value={shippingAddress}
                     onChange={(e) => setShippingAddress(e.target.value)}
-                    placeholder={
-                      country === 'PK'
-                        ? 'House / Flat #, Street, Sector / Town, Landmark'
-                        : 'Street Address, Apartment / Suite, District'
-                    }
+                    placeholder={getCountryAddressPlaceholder(country)}
                     className="w-full p-3 rounded-lg border border-slate-200 text-sm outline-none focus:border-[#0B5ED7]"
                   />
                 </div>
@@ -595,68 +708,117 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
               {/* Option 0: Pay Directly from BUYER WALLET (Shopping Only) */}
               {firebaseUser && (
                 <label
-                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs transition-colors cursor-pointer ${
-                    isBuyerWalletSelected
-                      ? 'border-[#0B5ED7] bg-blue-50 ring-1 ring-[#0B5ED7]/30'
-                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  onClick={() => {
+                    if (isWalletLocked) showToast(PAYMENT_LOCKED_TOAST, 'info');
+                  }}
+                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs transition-colors ${
+                    isWalletLocked
+                      ? 'border-slate-200 bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed'
+                      : isBuyerWalletSelected
+                        ? 'border-[#0B5ED7] bg-blue-50 ring-1 ring-[#0B5ED7]/30 cursor-pointer'
+                        : 'border-slate-200 hover:border-slate-300 bg-white cursor-pointer'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <input
                       type="radio"
                       name="paymentMethod"
+                      disabled={isWalletLocked}
                       checked={isBuyerWalletSelected}
-                      onChange={() => setPaymentMethod('buyer_wallet')}
+                      onChange={() => {
+                        if (!isWalletLocked) setPaymentMethod('buyer_wallet');
+                      }}
                       className="accent-[#0B5ED7] shrink-0"
                     />
+                    <PaymentMethodLogo
+                      method="wallet"
+                      customLogos={paymentMethodLogos}
+                      locked={isWalletLocked}
+                      size="md"
+                    />
                     <span className="min-w-0">
-                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                        <Wallet className="w-3.5 h-3.5 text-[#0B5ED7]" />
+                      <span className={`font-bold flex items-center gap-1.5 ${isWalletLocked ? 'text-slate-600' : 'text-slate-900'}`}>
                         Pay from Buyer Wallet
                       </span>
                       <span className="block text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                        Available: <strong className={hasEnoughBuyerWallet ? 'text-emerald-700' : 'text-red-600'}>{formatCurrency(buyerWalletBalance)}</strong>
-                        {!hasEnoughBuyerWallet && ' · Add money in Buyer Wallet to use this option'}
+                        {isWalletLocked ? (
+                          PAYMENT_LOCKED_TOAST
+                        ) : (
+                          <>
+                            Available: <strong className={hasEnoughBuyerWallet ? 'text-emerald-700' : 'text-red-600'}>{formatCurrency(buyerWalletBalance)}</strong>
+                            {!hasEnoughBuyerWallet && ' · Add money in Buyer Wallet to use this option'}
+                          </>
+                        )}
                       </span>
                     </span>
                   </span>
-                  <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-blue-100 text-[#0B5ED7]">
-                    INSTANT
-                  </span>
+                  {isWalletLocked ? (
+                    <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-slate-200 text-slate-600 inline-flex items-center gap-1">
+                      <Lock className="w-2.5 h-2.5" /> Soon
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-blue-100 text-[#0B5ED7]">
+                      INSTANT
+                    </span>
+                  )}
                 </label>
               )}
 
-              {/* Priority 1: Cash on Delivery (COD) when enabled for selected country */}
-              {isCodEnabled && (
+              {/* Priority 1: Cash on Delivery (COD) when enabled for selected country (or locked preview) */}
+              {(countryPaymentMap.cod || isCodLocked) && (
                 <label
-                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs transition-colors cursor-pointer ${
-                    isCodSelected
-                      ? 'border-[#0B5ED7] bg-blue-50 ring-1 ring-[#0B5ED7]/30'
-                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  onClick={() => {
+                    if (isCodLocked) showToast(PAYMENT_LOCKED_TOAST, 'info');
+                  }}
+                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs transition-colors ${
+                    isCodLocked
+                      ? 'border-slate-200 bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed'
+                      : isCodSelected
+                        ? 'border-[#0B5ED7] bg-blue-50 ring-1 ring-[#0B5ED7]/30 cursor-pointer'
+                        : 'border-slate-200 hover:border-slate-300 bg-white cursor-pointer'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <input
                       type="radio"
                       name="paymentMethod"
+                      disabled={isCodLocked}
                       checked={isCodSelected}
-                      onChange={() => setPaymentMethod('cod')}
+                      onChange={() => {
+                        if (!isCodLocked) setPaymentMethod('cod');
+                      }}
                       className="accent-[#0B5ED7] shrink-0"
                     />
+                    <PaymentMethodLogo
+                      method="cod"
+                      customLogos={paymentMethodLogos}
+                      locked={isCodLocked}
+                      size="md"
+                    />
                     <span className="min-w-0">
-                      <span className="font-bold text-slate-900">Cash on Delivery (COD)</span>
+                      <span className={`font-bold ${isCodLocked ? 'text-slate-600' : 'text-slate-900'}`}>
+                        Cash on Delivery (COD)
+                      </span>
                       <span className="block text-[11px] text-slate-500 mt-0.5">
-                        Pay in cash when your parcel arrives at your doorstep.
+                        {isCodLocked
+                          ? PAYMENT_LOCKED_TOAST
+                          : 'Pay in cash when your parcel arrives at your doorstep.'}
                       </span>
                     </span>
                   </span>
-                  <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                    ACTIVE
-                  </span>
+                  {isCodLocked ? (
+                    <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-slate-200 text-slate-600 inline-flex items-center gap-1">
+                      <Lock className="w-2.5 h-2.5" /> Soon
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold shrink-0 px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                      ACTIVE
+                    </span>
+                  )}
                 </label>
               )}
 
-              {configuredManualMethods.length === 0 && !firebaseUser && !isCodEnabled ? (
+              {unlockedManualMethods.length === 0 && !firebaseUser && !isCodEnabled ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
                   {ap.noManualMethodsConfigured}
                 </div>
@@ -664,30 +826,88 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                 <>
                   {configuredManualMethods.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {configuredManualMethods.map((m) => (
-                        <label
-                          key={m.id}
-                          className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
-                            paymentMethod === m.id
-                              ? 'border-[#0B5ED7] bg-blue-50'
-                              : 'border-slate-200 hover:border-slate-300'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2 font-semibold text-slate-900 min-w-0">
-                            <input
-                              type="radio"
-                              name="paymentMethod"
-                              checked={paymentMethod === m.id}
-                              onChange={() => setPaymentMethod(m.id)}
-                              className="accent-[#0B5ED7] shrink-0"
-                            />
-                            <span className="truncate">{localizeMethodLabel(m.id)}</span>
-                          </span>
-                          <span className="text-[10px] font-bold shrink-0 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                            {ap.manualBadge}
-                          </span>
-                        </label>
-                      ))}
+                      {configuredManualMethods.map((m) => {
+                        const locked = isPaymentMethodLocked(m.id, paymentMethodLocks);
+                        const selected = !locked && paymentMethod === m.id;
+                        return (
+                          <label
+                            key={m.id}
+                            onClick={() => {
+                              if (locked) showToast(PAYMENT_LOCKED_TOAST, 'info');
+                            }}
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs transition-colors ${
+                              locked
+                                ? 'border-slate-200 bg-slate-100 text-slate-500 opacity-75 cursor-not-allowed'
+                                : selected
+                                  ? 'border-[#0B5ED7] bg-blue-50 cursor-pointer'
+                                  : 'border-slate-200 hover:border-slate-300 bg-white cursor-pointer'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 font-semibold min-w-0">
+                              <input
+                                type="radio"
+                                name="paymentMethod"
+                                disabled={locked}
+                                checked={selected}
+                                onChange={() => {
+                                  if (!locked) setPaymentMethod(m.id);
+                                }}
+                                className="accent-[#0B5ED7] shrink-0"
+                              />
+                              <PaymentMethodLogo
+                                method={m.id}
+                                customLogos={paymentMethodLogos}
+                                locked={locked}
+                                size="sm"
+                              />
+                              <span className={`truncate ${locked ? 'text-slate-600' : 'text-slate-900'}`}>
+                                {localizeMethodLabel(m.id)}
+                              </span>
+                            </span>
+                            {locked ? (
+                              <span className="text-[10px] font-bold shrink-0 px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 inline-flex items-center gap-0.5">
+                                <Lock className="w-2.5 h-2.5" /> Soon
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold shrink-0 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                                {ap.manualBadge}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {lockedGatewayMethods.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[11px] font-semibold text-slate-500">
+                        Coming Soon / Currently Unavailable
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {lockedGatewayMethods.map((gm) => (
+                          <button
+                            key={gm.key}
+                            type="button"
+                            onClick={() => showToast(PAYMENT_LOCKED_TOAST, 'info')}
+                            aria-disabled="true"
+                            className="p-2.5 rounded-xl border border-slate-200 bg-slate-100/90 text-slate-500 opacity-80 flex items-center justify-between gap-1.5 text-[11px] font-semibold cursor-not-allowed"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <PaymentMethodLogo
+                                method={gm.key}
+                                customLogos={paymentMethodLogos}
+                                locked
+                                size="xs"
+                              />
+                              <span className="truncate">{gm.shortName}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-bold uppercase shrink-0">
+                              <Lock className="w-2.5 h-2.5" /> Soon
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -831,7 +1051,15 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
 
           {mode === 'cart' ? (
             <button
-              onClick={() => navigate('checkout')}
+              onClick={() => {
+                if (!firebaseUser) {
+                  setPostLoginRedirect('checkout');
+                  showToast('Please login as Buyer to continue to checkout.', 'info');
+                  navigate('login', { authRole: 'buyer' });
+                  return;
+                }
+                navigate('checkout');
+              }}
               className="w-full h-11 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] text-white text-sm font-semibold cursor-pointer"
             >
               {t.proceedToCheckout}

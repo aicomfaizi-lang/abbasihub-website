@@ -156,27 +156,28 @@ export function resolveSellerVisibility(params: {
     ownsApprovedSellerStore,
   } = params;
 
+  if (ownsApprovedSellerStore || (isSeller === true && sellerStatus === 'approved')) {
+    return { isSellerApproved: true, sellerStatus: 'approved' };
+  }
+
+  if (sellerStatus === 'rejected') {
+    return { isSellerApproved: false, sellerStatus: 'rejected' };
+  }
+
+  if (sellerStatus === 'pending' || pendingSeller || profileRole === 'pending_seller') {
+    return { isSellerApproved: false, sellerStatus: 'pending' };
+  }
+
   const hasExplicitFlag = typeof isSeller === 'boolean' || typeof sellerStatus === 'string';
   if (hasExplicitFlag) {
-    if ((isSeller === true && sellerStatus === 'approved') || ownsApprovedSellerStore) {
-      return { isSellerApproved: true, sellerStatus: 'approved' };
-    }
-    if (sellerStatus === 'pending' || pendingSeller || profileRole === 'pending_seller') {
-      return { isSellerApproved: false, sellerStatus: 'pending' };
-    }
     return { isSellerApproved: false, sellerStatus: 'none' };
   }
 
   if (
-    ownsApprovedSellerStore ||
     profileRole === 'approved_seller' ||
     (Array.isArray(profileRoles) && profileRoles.includes('seller'))
   ) {
     return { isSellerApproved: true, sellerStatus: 'approved' };
-  }
-
-  if (pendingSeller || profileRole === 'pending_seller') {
-    return { isSellerApproved: false, sellerStatus: 'pending' };
   }
 
   return { isSellerApproved: false, sellerStatus: 'none' };
@@ -223,18 +224,19 @@ export function resolveUserRoles(params: {
     return ['super_admin'];
   }
 
-  if (
-    profileRole === 'seller' ||
-    profileRole === 'approved_seller' ||
-    profileRole === 'pending_seller' ||
-    isSeller === true ||
-    sellerStatus === 'approved' ||
-    sellerStatus === 'pending' ||
-    pendingSeller === true ||
-    ownsApprovedSellerStore === true ||
-    (Array.isArray(profileRoles) && profileRoles.includes('seller'))
-  ) {
-    return ['seller'];
+  // Unified Account Model: every non-admin account retains buyer capability by default.
+  // Only approved sellers unlock the additional 'seller' role.
+  const visibility = resolveSellerVisibility({
+    isSeller,
+    sellerStatus,
+    pendingSeller,
+    profileRole,
+    profileRoles,
+    ownsApprovedSellerStore,
+  });
+
+  if (visibility.isSellerApproved) {
+    return ['buyer', 'seller'];
   }
 
   return ['buyer'];
@@ -289,6 +291,7 @@ export function getRoleGuardRedirect(
   roles: AccountRole[] | PrimaryRole,
   isSignedIn: boolean,
   sellerApproved?: boolean,
+  sellerStatus?: SellerStatus | null,
 ): { redirectTo: AppView; message: string } | null {
   if (!isSignedIn) {
     if (targetView === 'seller-dashboard') {
@@ -305,7 +308,7 @@ export function getRoleGuardRedirect(
     : roles === 'super_admin'
       ? ['super_admin']
       : roles === 'seller'
-        ? ['seller']
+        ? ['buyer', 'seller']
         : ['buyer'];
 
   const isSuperAdmin = roleList.includes('super_admin');
@@ -323,18 +326,24 @@ export function getRoleGuardRedirect(
     };
   }
 
-  // Protect Seller Dashboard route from unauthorized users
+  // Protect Seller Dashboard route from unauthorized, pending, or rejected users
   if (targetView === 'seller-dashboard') {
-    if (!isSeller) {
-      return {
-        redirectTo: 'home',
-        message: 'Seller authorization required. Register as a seller to access the Seller Dashboard.',
-      };
-    }
-    if (sellerApproved === false) {
+    if (sellerStatus === 'pending' || (isSeller && sellerApproved === false)) {
       return {
         redirectTo: 'seller-onboarding',
         message: 'Your seller application is pending Admin approval before accessing Seller Mode.',
+      };
+    }
+    if (sellerStatus === 'rejected') {
+      return {
+        redirectTo: 'seller-onboarding',
+        message: 'Your seller application was rejected. Review feedback or re-apply.',
+      };
+    }
+    if (!isSeller || sellerApproved === false) {
+      return {
+        redirectTo: 'home',
+        message: 'Seller authorization required. Register as a seller to access the Seller Dashboard.',
       };
     }
     return null;

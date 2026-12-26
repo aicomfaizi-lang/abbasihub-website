@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
+import { BrandLogoMark } from '../components/BrandLogoMark';
 import { COUNTRIES, CURRENCY_LIST, LANGUAGES } from '../data/localization';
 import { clearAllOfflineDownloads, estimateOfflineStorage } from '../lib/offlineDb';
 import { CountryCode, CurrencyCode, LanguageCode } from '../types/marketplace';
@@ -60,7 +61,7 @@ export const SettingsPage: React.FC = () => {
     t,
     ap,
   } = useMarketplace();
-  const { config } = useSiteConfig();
+  const { config, websiteName, websiteTagline, hasCustomTagline } = useSiteConfig();
 
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheBytes, setCacheBytes] = useState<number>(0);
@@ -105,7 +106,7 @@ export const SettingsPage: React.FC = () => {
     setExpandedSection((prev) => (prev === section ? null : section));
   };
 
-  const appName = config.header.logoText || 'ABBASIHUB';
+  const appName = websiteName;
 
   return (
     <div className="max-w-3xl mx-auto px-3 sm:px-6 py-5 sm:py-8 pb-24 lg:pb-10 space-y-5">
@@ -412,7 +413,7 @@ export const SettingsPage: React.FC = () => {
           {expandedSection === 'terms' && (
             <div className="px-4 sm:px-5 pb-4 text-xs text-slate-600 leading-relaxed space-y-2">
               <p>
-                {appName} connects buyers with verified independent sellers nationwide. Sellers are responsible for accurate listings, stock availability, and timely dispatch.
+                {appName} connects buyers with verified independent sellers worldwide. Sellers are responsible for accurate listings, stock availability, and timely dispatch.
               </p>
               <p>
                 Eligible orders qualify for 7-day return and dispute review. Fraudulent listings, counterfeit goods, or policy violations may result in product suspension or account removal.
@@ -440,20 +441,13 @@ export const SettingsPage: React.FC = () => {
           </button>
           {expandedSection === 'about' && (
             <div className="px-4 sm:px-5 pb-4 flex items-start gap-3">
-              {config.header.logoImage ? (
-                <img
-                  src={config.header.logoImage}
-                  alt={appName}
-                  className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-xl bg-[#0B5ED7] text-white flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-5 h-5" />
-                </div>
-              )}
+              <BrandLogoMark
+                className="w-11 h-11 rounded-xl border border-slate-200"
+                textClassName="text-lg font-display font-extrabold"
+              />
               <div className="text-xs text-slate-600 leading-relaxed space-y-1">
                 <div className="font-display font-bold text-sm text-slate-900">{appName}</div>
-                <div className="font-medium text-[#0B5ED7]">{t.tagline}</div>
+                <div className="font-medium text-[#0B5ED7]">{hasCustomTagline ? websiteTagline : t.tagline}</div>
                 <p>{config.footer.aboutText}</p>
                 <p className="text-slate-500">
                   Support: {config.footer.email}

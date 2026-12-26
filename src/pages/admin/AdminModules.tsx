@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import { useSiteConfig } from '../../context/SiteConfigContext';
 import { formatPrice } from '../../data/catalog';
 import {
   Category,
@@ -99,11 +100,12 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
     showToast,
   } = props;
 
+  const { websiteName } = useSiteConfig();
   const q = searchQuery.trim().toLowerCase();
   const [couponCode, setCouponCode] = useState('');
   const [couponDiscount, setCouponDiscount] = useState('10');
   const [coupons, setCoupons] = useState<Array<{ code: string; discount: number; active: boolean }>>([]);
-  const [siteTitle, setSiteTitle] = useState('ABBASIHUB — Everything You Need, All in One Place');
+  const [siteTitle, setSiteTitle] = useState(`${websiteName} — Everything You Need, All in One Place`);
   const [freeShipMin, setFreeShipMin] = useState('10000');
   const [newProdTitle, setNewProdTitle] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
@@ -151,19 +153,19 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
     const prod: Product = {
       id: `prod-${Date.now()}`,
       sellerId: 'seller-admin',
-      sellerName: 'ABBASIHUB Official',
+      sellerName: `${websiteName} Official`,
       ownerId: 'admin',
       title: newProdTitle.trim(),
       sku: `AH-${Date.now().toString().slice(-5)}`,
       categoryId: newProdCat,
       categoryName: cat?.name || 'Electronics',
-      brand: 'ABBASIHUB',
+      brand: websiteName,
       price: Number(newProdPrice),
       stock: Number(newProdStock) || 10,
       status: 'active',
       visualKey: 'office',
       description: 'Official product listing managed by Super Admin.',
-      rating: 5,
+      rating: 0,
       reviewCount: 0,
       shippingFee: 0,
       deliveryEstimate: '2-4 business days',

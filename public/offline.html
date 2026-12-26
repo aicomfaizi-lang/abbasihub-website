@@ -76,11 +76,21 @@
   <body>
     <div class="card">
       <div class="badge"><span class="dot"></span> Offline Mode</div>
-      <h1>ABBASIHUB is Offline</h1>
+      <h1 id="offline-title">ABBASIHUB is Offline</h1>
       <p>
         You are currently disconnected from the internet. Reconnect to load new pages, or return to the cached homepage to continue browsing saved products and your local cart.
       </p>
       <button onclick="window.location.href='/'">Open Cached Homepage</button>
     </div>
+    <script>
+      (function () {
+        try {
+          var name = (localStorage.getItem('abbasihub_website_name_v1') || '').trim() || 'ABBASIHUB';
+          document.title = name + ' — Offline Mode';
+          var el = document.getElementById('offline-title');
+          if (el) el.textContent = name + ' is Offline';
+        } catch (e) {}
+      })();
+    </script>
   </body>
 </html>

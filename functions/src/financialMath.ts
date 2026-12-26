@@ -335,3 +335,122 @@ export function normalizeTxLockId(method: string, rawTid: string): string {
   if (!cleanMethod || cleanTid.length < 3) return '';
   return `${cleanMethod}_${cleanTid}`.slice(0, 120);
 }
+
+export function roundMoney(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value * 100) / 100;
+}
+
+export interface ServerLedgerEntryInput {
+  id: string;
+  userId: string;
+  walletType: 'buyer' | 'seller';
+  type:
+    | 'topup'
+    | 'withdraw'
+    | 'order_payment'
+    | 'refund'
+    | 'seller_earning'
+    | 'seller_payout'
+    | 'seller_reversal';
+  amount: number;
+  previousBalance: number;
+  newBalance: number;
+  method: string;
+  status: 'completed' | 'pending' | 'rejected';
+  orderId?: string;
+  sellerOrderId?: string;
+  relatedId?: string;
+  tid?: string;
+  adminTid?: string;
+  adminId?: string;
+  remarks?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export function buildServerLedgerEntry(input: ServerLedgerEntryInput): Record<string, unknown> {
+  return {
+    id: input.id.slice(0, 128),
+    userId: input.userId,
+    walletType: input.walletType,
+    type: input.type,
+    amount: Math.max(0, roundMoney(input.amount)),
+    previousBalance: Math.max(0, roundMoney(input.previousBalance)),
+    newBalance: Math.max(0, roundMoney(input.newBalance)),
+    method: String(input.method || 'unknown').slice(0, 48),
+    status: input.status,
+    ...(input.orderId ? { orderId: input.orderId.slice(0, 128) } : {}),
+    ...(input.sellerOrderId ? { sellerOrderId: input.sellerOrderId.slice(0, 128) } : {}),
+    ...(input.relatedId ? { relatedId: input.relatedId.slice(0, 128) } : {}),
+    ...(input.tid ? { tid: input.tid.slice(0, 128) } : {}),
+    ...(input.adminTid ? { adminTid: input.adminTid.slice(0, 128) } : {}),
+    ...(input.adminId ? { adminId: input.adminId.slice(0, 128) } : {}),
+    ...(input.remarks ? { remarks: input.remarks.slice(0, 400) } : {}),
+    ...(input.note ? { note: input.note.slice(0, 400) } : {}),
+    createdAt: input.createdAt,
+  };
+}
+
+export function computeSellerEarningReversal(params: {
+  sellerWalletBalance: number;
+  creditedNetAmount: number;
+  sellerWalletCredited?: boolean;
+  sellerWalletReversed?: boolean;
+}): {
+  shouldReverse: boolean;
+  previousBalance: number;
+  debitedAmount: number;
+  newBalance: number;
+  shortfallAmount: number;
+} {
+  const prev = Math.max(0, roundMoney(Number(params.sellerWalletBalance) || 0));
+  const net = Math.max(0, roundMoney(Number(params.creditedNetAmount) || 0));
+  if (!params.sellerWalletCredited || params.sellerWalletReversed || net <= 0) {
+    return {
+      shouldReverse: false,
+      previousBalance: prev,
+      debitedAmount: 0,
+      newBalance: prev,
+      shortfallAmount: 0,
+    };
+  }
+  const debited = Math.min(prev, net);
+  return {
+    shouldReverse: true,
+    previousBalance: prev,
+    debitedAmount: debited,
+    newBalance: Math.max(0, roundMoney(prev - debited)),
+    shortfallAmount: Math.max(0, roundMoney(net - debited)),
+  };
+}
+
+export function validateRefundAmount(params: {
+  orderGrandTotal: number;
+  paymentStatus: string;
+  alreadyRefunded?: boolean;
+  requestedAmount?: number;
+}): { allowed: boolean; reason?: string; refundAmount: number; isFullRefund: boolean } {
+  const total = Math.max(0, roundMoney(Number(params.orderGrandTotal) || 0));
+  const pStatus = String(params.paymentStatus || '').toLowerCase();
+  if (params.alreadyRefunded || pStatus === 'refunded') {
+    return { allowed: false, reason: 'Order has already been refunded.', refundAmount: 0, isFullRefund: false };
+  }
+  if (pStatus !== 'paid') {
+    return { allowed: false, reason: 'Cannot refund an unpaid order.', refundAmount: 0, isFullRefund: false };
+  }
+  const req =
+    typeof params.requestedAmount === 'number' && Number.isFinite(params.requestedAmount) && params.requestedAmount > 0
+      ? roundMoney(params.requestedAmount)
+      : total;
+  if (req <= 0 || req > total) {
+    return {
+      allowed: false,
+      reason: 'Refund amount must be between PKR 1 and the paid order total.',
+      refundAmount: 0,
+      isFullRefund: false,
+    };
+  }
+  return { allowed: true, refundAmount: req, isFullRefund: req >= total };
+}
+

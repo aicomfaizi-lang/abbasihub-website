@@ -42,7 +42,7 @@ type LinkColumnKey =
 const LINK_COLUMN_META: Array<{ key: LinkColumnKey; title: string; subtitle: string }> = [
   {
     key: 'aboutLinks',
-    title: 'ABOUT ABBASIHUB',
+    title: 'ABOUT MARKETPLACE',
     subtitle: 'Example: About Us (#about), Our Marketplace (/category/all), Contact Us (#contact-support)',
   },
   {
@@ -99,7 +99,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
   onLog,
   showToast,
 }) => {
-  const { footerSettings, setFooterSettingsLocal } = useSiteConfig();
+  const { websiteName, footerSettings, setFooterSettingsLocal } = useSiteConfig();
   const [sectionTab, setSectionTab] = useState<'content' | 'style-editor'>('content');
   const [draft, setDraft] = useState<FooterSettingsConfig>(footerSettings);
   const [saving, setSaving] = useState(false);
@@ -257,7 +257,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
               <Palette className="w-4 h-4 text-[#0B5ED7]" /> Rich Text Style Editor
             </div>
             <p className="leading-relaxed">
-              Highlight any word or <strong>part of a word</strong> (for example, select <strong>&quot;ABBAS&quot;</strong> and pick Red, then select <strong>&quot;HUB&quot;</strong> and pick Blue inside <strong>&quot;ABBASIHUB&quot;</strong>). Colors, background highlights, font sizes (12px–32px), bold, italic, underline, and alignment are saved as safe HTML and displayed identically on your live navy blue footer.
+              Highlight any word or <strong>part of a word</strong> inside <strong>&quot;{websiteName}&quot;</strong> and apply colors, background highlights, font sizes (12px–32px), bold, italic, underline, and alignment. Styles are saved as safe HTML and displayed identically on your live navy blue footer.
             </p>
           </div>
 
@@ -273,7 +273,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <div className="lg:col-span-6 space-y-2.5">
                 <div className="font-display font-extrabold text-xl text-white">
-                  <SafeStyledHtml html={draft.brandHeading} fallback="ABBASIHUB" />
+                  <SafeStyledHtml html={draft.brandHeading} fallback={websiteName} />
                 </div>
                 <SafeStyledHtml
                   as="p"
@@ -346,7 +346,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
             <h2 className="font-display font-bold text-sm text-slate-900">Brand &amp; Tagline</h2>
             <FooterRichTextEditor
               label="Brand Name / Footer Logo Heading"
-              helperText='Try selecting "ABBAS" in Red and "HUB" in Blue.'
+              helperText={`Customize styling or colors for "${websiteName}".`}
               value={draft.brandHeading}
               onChange={(next) => setDraft((p) => ({ ...p, brandHeading: next }))}
               defaultFontSize={20}
@@ -508,7 +508,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
                     type="text"
                     value={draft.copyrightText}
                     onChange={(e) => setDraft((p) => ({ ...p, copyrightText: e.target.value }))}
-                    placeholder="© 2026 ABBASIHUB (abbasihub.pk). All rights reserved."
+                    placeholder={`© ${new Date().getFullYear()} ${websiteName} (abbasihub.pk). All rights reserved.`}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 focus:border-[#0B5ED7] outline-none"
                   />
                 )}
