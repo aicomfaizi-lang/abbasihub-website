@@ -121,9 +121,14 @@ service cloud.firestore {
         && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 180))
         && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
         && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('area' in data) || (data.area is string && data.area.size() <= 80))
         && (!('province' in data) || (data.province is string && data.province.size() <= 80))
         && (!('country' in data) || (data.country is string && data.country.size() <= 60))
         && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 32))
+        && (!('showWhatsappToBuyers' in data) || data.showWhatsappToBuyers is bool)
+        && (!('badgeLevel' in data) || (data.badgeLevel is int && data.badgeLevel >= 1 && data.badgeLevel <= 4))
+        && (!('badgeOverrideLevel' in data) || data.badgeOverrideLevel == null || (data.badgeOverrideLevel is int && data.badgeOverrideLevel >= 1 && data.badgeOverrideLevel <= 4))
+        && (!('badgeStats' in data) || (data.badgeStats is map && data.badgeStats.size() <= 10))
         && (!('logo' in data) || (data.logo is string && data.logo.size() <= 300000))
         && (!('banner' in data) || (data.banner is string && data.banner.size() <= 300000))
         && (!('policies' in data) || (data.policies is string && data.policies.size() <= 800))
@@ -172,7 +177,16 @@ service cloud.firestore {
         && (!('deliveryEstimate' in data) || (data.deliveryEstimate is string && data.deliveryEstimate.size() <= 80))
         && (!('previousPrice' in data) || (data.previousPrice is number && data.previousPrice >= 0))
         && (!('shippingFee' in data) || (data.shippingFee is number && data.shippingFee >= 0))
-        && (!('fulfillmentMode' in data) || data.fulfillmentMode in ['FBM', 'FBA']);
+        && (!('fulfillmentMode' in data) || data.fulfillmentMode in ['FBM', 'FBA'])
+        && (!('videoLink' in data) || (data.videoLink is string && data.videoLink.size() <= 500))
+        && (!('videoPlatform' in data) || (data.videoPlatform is string && data.videoPlatform in ['youtube', 'tiktok', 'facebook', 'instagram', '']))
+        && (!('uploadedVideoUrl' in data) || (data.uploadedVideoUrl is string && data.uploadedVideoUrl.size() <= 1000))
+        && (!('videoLinkedProductId' in data) || (data.videoLinkedProductId is string && data.videoLinkedProductId.size() <= 128))
+        && (!('yehiChahiyeTaps' in data) || (data.yehiChahiyeTaps is number && data.yehiChahiyeTaps >= 0))
+        && (!('groupDealEnabled' in data) || data.groupDealEnabled is bool)
+        && (!('groupDealPrice' in data) || (data.groupDealPrice is number && data.groupDealPrice >= 0))
+        && (!('groupDealRequiredPeople' in data) || (data.groupDealRequiredPeople is number && data.groupDealRequiredPeople >= 2 && data.groupDealRequiredPeople <= 100))
+        && (!('groupDealDurationDays' in data) || (data.groupDealDurationDays is number && data.groupDealDurationDays >= 1 && data.groupDealDurationDays <= 60));
     }
 
     function isValidOrder(data) {
@@ -518,7 +532,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().status == existing().status
           && incoming().get('commissionRate', -1) == existing().get('commissionRate', -1)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'tagline', 'description', 'city', 'province', 'country', 'whatsappNumber', 'logo', 'banner', 'logoColor', 'bannerStyle', 'policies', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'tagline', 'description', 'city', 'area', 'province', 'country', 'whatsappNumber', 'showWhatsappToBuyers', 'logo', 'banner', 'logoColor', 'bannerStyle', 'policies', 'updatedAt'])
         )
       );
       allow delete: if isAdmin() || (isSignedIn() && isValidId(sellerId) && resource != null && existing().get('ownerId', '') == request.auth.uid);
@@ -633,6 +647,8 @@ service cloud.firestore {
         && (!('tagline' in incoming()) || (incoming().tagline is string && incoming().tagline.size() <= 140))
         && (!('paymentMethodLocks' in incoming()) || (incoming().paymentMethodLocks is map && incoming().paymentMethodLocks.size() <= 30))
         && (!('paymentMethodLogos' in incoming()) || (incoming().paymentMethodLogos is map && incoming().paymentMethodLogos.size() <= 30))
+        && (!('cloudinaryCloudName' in incoming()) || (incoming().cloudinaryCloudName is string && incoming().cloudinaryCloudName.size() <= 120))
+        && (!('cloudinaryUploadPreset' in incoming()) || (incoming().cloudinaryUploadPreset is string && incoming().cloudinaryUploadPreset.size() <= 120))
         && (!('updatedBy' in incoming()) || (incoming().updatedBy is string && incoming().updatedBy.size() <= 180));
       allow delete: if isSuperAdmin() && isValidId(docId);
     }
@@ -737,7 +753,9 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/sellers/$(existing().sellerId)).data.get('isBlocked', false) != true
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'sku', 'categoryId', 'categoryName', 'brand', 'sellerName', 'price', 'previousPrice',
-            'stock', 'status', 'imageUrl', 'images', 'visualKey', 'description', 'specifications',
+            'stock', 'status', 'imageUrl', 'images', 'visualKey', 'videoLink', 'videoPlatform',
+            'uploadedVideoUrl', 'videoLinkedProductId', 'groupDealEnabled', 'groupDealPrice',
+            'groupDealRequiredPeople', 'groupDealDurationDays', 'description', 'specifications',
             'variants', 'shippingFee', 'deliveryEstimate', 'isDeal', 'fulfillmentMode', 'updatedAt'
           ])
           && (
@@ -748,6 +766,12 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/settings/websiteSettings).data.get('fbaEnabled', false) == true
             )
           )
+        ) || (
+          resource != null
+          && existing().status == 'active'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['yehiChahiyeTaps'])
+          && incoming().yehiChahiyeTaps is number
+          && incoming().yehiChahiyeTaps == existing().get('yehiChahiyeTaps', 0) + 1
         )
       );
       allow delete: if isAdmin() || (isSignedIn() && isValidId(productId) && resource != null && existing().get('ownerId', '') == request.auth.uid);
@@ -1275,6 +1299,19 @@ service cloud.firestore {
         && incoming().get('type', '') == 'seller_registration'
         && incoming().get('recipientId', '') == request.auth.uid
         && incoming().get('recipientEmail', '') == 'faiziabbas51214@gmail.com'
+      ) || (
+        isSignedIn()
+        && isValidId(notifId)
+        && incoming().get('type', '') in ['buyer_request_new', 'buyer_request_offer', 'buyer_request_accepted', 'group_deal_succeeded', 'group_deal_failed', 'group_deal_cancelled']
+        && incoming().get('audience', '') in ['customer', 'seller']
+        && incoming().get('deliveryChannel', '') == 'in_app'
+        && incoming().get('recipientId', '') is string
+        && incoming().get('recipientId', '').size() > 0
+        && incoming().get('recipientId', '').size() <= 128
+        && incoming().get('title', '') is string
+        && incoming().get('title', '').size() <= 140
+        && incoming().get('message', '') is string
+        && incoming().get('message', '').size() <= 600
       );
       allow update: if isAdmin() || (
         isSignedIn()
@@ -1432,6 +1469,219 @@ service cloud.firestore {
     }
     match /refunds/{docId} {
       allow read, delete: if isSuperAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // "Mujhe Ye Chahiye" (Buyer Requests) & Seller Offers
+    // -----------------------------------------------------------------------
+    function isApprovedSellerOwner(sellerId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/sellers/$(sellerId))
+        && get(/databases/$(database)/documents/sellers/$(sellerId)).data.get('ownerId', '') == request.auth.uid
+        && get(/databases/$(database)/documents/sellers/$(sellerId)).data.get('status', '') == 'approved'
+        && get(/databases/$(database)/documents/sellers/$(sellerId)).data.get('isBlocked', false) != true;
+    }
+
+    function isValidBuyerRequestData(data) {
+      return !('buyerPhone' in data)
+        && !('buyerEmail' in data)
+        && !('phone' in data)
+        && !('email' in data)
+        && data.buyerId is string && data.buyerId.size() > 0 && data.buyerId.size() <= 128
+        && data.buyerName is string && data.buyerName.size() <= 80
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.categoryId is string && data.categoryId.size() <= 80
+        && data.categoryName is string && data.categoryName.size() <= 80
+        && data.budget is number && data.budget >= 0
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.details is string && data.details.size() <= 1200
+        && data.status in ['open', 'offer_received', 'closed', 'expired']
+        && data.offersCount is number && data.offersCount >= 0
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 290000));
+    }
+
+    function isValidRequestOfferData(data) {
+      return data.requestId is string && data.requestId.size() > 0 && data.requestId.size() <= 128
+        && data.buyerId is string && data.buyerId.size() > 0 && data.buyerId.size() <= 128
+        && data.sellerId is string && data.sellerId.size() > 0 && data.sellerId.size() <= 128
+        && data.sellerOwnerId is string && data.sellerOwnerId.size() > 0 && data.sellerOwnerId.size() <= 128
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && data.price is number && data.price > 0
+        && data.message is string && data.message.size() >= 3 && data.message.size() <= 600
+        && data.status in ['pending', 'accepted', 'rejected'];
+    }
+
+    match /buyerRequests/{requestId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidBuyerRequestData(incoming())
+        && incoming().buyerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().offersCount == 0;
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && isValidId(requestId)
+        && resource != null
+        && (
+          (
+            existing().buyerId == request.auth.uid
+            && incoming().buyerId == existing().buyerId
+            && isValidBuyerRequestData(incoming())
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['offersCount', 'status', 'updatedAt'])
+            && existing().status != 'closed'
+            && incoming().status in ['offer_received', 'closed']
+            && incoming().offersCount is number
+            && incoming().offersCount >= existing().offersCount
+          )
+        )
+      );
+      allow delete: if isAdmin() || (
+        isSignedIn() && resource != null && resource.data.buyerId == request.auth.uid
+      );
+    }
+
+    match /requestOffers/{offerId} {
+      allow get: if isAdmin() || (
+        isSignedIn() && (
+          resource == null
+          || resource.data.buyerId == request.auth.uid
+          || resource.data.sellerOwnerId == request.auth.uid
+        )
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.buyerId == request.auth.uid
+          || resource.data.sellerOwnerId == request.auth.uid
+        )
+      );
+      allow create: if isSignedIn()
+        && isValidId(offerId)
+        && isValidRequestOfferData(incoming())
+        && incoming().sellerOwnerId == request.auth.uid
+        && isApprovedSellerOwner(incoming().sellerId)
+        && incoming().status == 'pending';
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && isValidId(offerId)
+        && resource != null
+        && (
+          (
+            existing().sellerOwnerId == request.auth.uid
+            && incoming().sellerOwnerId == existing().sellerOwnerId
+            && incoming().sellerId == existing().sellerId
+            && incoming().requestId == existing().requestId
+            && incoming().buyerId == existing().buyerId
+            && existing().status != 'accepted'
+            && incoming().status == 'pending'
+            && isValidRequestOfferData(incoming())
+          ) || (
+            existing().buyerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status in ['accepted', 'rejected']
+          )
+        )
+      );
+      allow delete: if isAdmin() || (
+        isSignedIn() && resource != null && (
+          resource.data.buyerId == request.auth.uid
+          || resource.data.sellerOwnerId == request.auth.uid
+        )
+      );
+    }
+
+    // -----------------------------------------------------------------------
+    // Group Deals (Time-limited buyer group buying)
+    // -----------------------------------------------------------------------
+    function isValidGroupDealData(data) {
+      return !('buyerPhone' in data)
+        && !('buyerEmail' in data)
+        && !('phone' in data)
+        && !('email' in data)
+        && isValidId(data.id)
+        && isValidId(data.productId)
+        && isValidId(data.sellerId)
+        && data.sellerOwnerId is string && data.sellerOwnerId.size() > 0 && data.sellerOwnerId.size() <= 128
+        && data.productTitle is string && data.productTitle.size() >= 1 && data.productTitle.size() <= 160
+        && (!('productImage' in data) || (data.productImage is string && data.productImage.size() <= 2000))
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && data.normalPrice is number && data.normalPrice > 0
+        && data.groupPrice is number && data.groupPrice > 0 && data.groupPrice < data.normalPrice
+        && data.requiredPeople is number && data.requiredPeople >= 2 && data.requiredPeople <= 100
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 60
+        && data.joinedCount is number && data.joinedCount >= 0
+        && data.status in ['active', 'succeeded', 'failed', 'cancelled'];
+    }
+
+    function isValidGroupDealMemberData(data) {
+      return !('buyerPhone' in data)
+        && !('buyerEmail' in data)
+        && !('phone' in data)
+        && !('email' in data)
+        && isValidId(data.id)
+        && isValidId(data.dealId)
+        && isValidId(data.productId)
+        && data.buyerId is string && data.buyerId.size() > 0 && data.buyerId.size() <= 128
+        && data.buyerName is string && data.buyerName.size() <= 80;
+    }
+
+    match /groupDeals/{dealId} {
+      allow get: if isValidId(dealId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(dealId)
+        && isValidGroupDealData(incoming())
+        && (
+          isAdmin() || (
+            incoming().sellerOwnerId == request.auth.uid
+            && isApprovedSellerOwner(incoming().sellerId)
+            && incoming().status == 'active'
+            && incoming().joinedCount == 0
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(dealId)
+        && resource != null
+        && isValidGroupDealData(incoming())
+        && (
+          isAdmin() || (
+            existing().sellerOwnerId == request.auth.uid
+            && incoming().sellerOwnerId == existing().sellerOwnerId
+            && incoming().sellerId == existing().sellerId
+            && incoming().productId == existing().productId
+            && incoming().status in ['active', 'cancelled']
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'joinedCount', 'status', 'succeededAt', 'orderValidUntil', 'updatedAt'
+            ])
+            && incoming().sellerOwnerId == existing().sellerOwnerId
+            && incoming().sellerId == existing().sellerId
+            && incoming().productId == existing().productId
+            && incoming().normalPrice == existing().normalPrice
+            && incoming().groupPrice == existing().groupPrice
+            && incoming().requiredPeople == existing().requiredPeople
+            && existing().status == 'active'
+            && incoming().status in ['active', 'succeeded', 'failed']
+          )
+        );
+      allow delete: if isAdmin() || (
+        isSignedIn() && isValidId(dealId) && resource != null && existing().sellerOwnerId == request.auth.uid
+      );
+    }
+
+    match /groupDealMembers/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(memberId)
+        && isValidGroupDealMemberData(incoming())
+        && incoming().buyerId == request.auth.uid
+        && memberId == incoming().dealId + '_' + request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin() || (
+        isSignedIn() && isValidId(memberId) && resource != null && existing().buyerId == request.auth.uid
+      );
     }
   }
 }

@@ -12,6 +12,8 @@ import {
   Home,
   Laptop,
   LayoutGrid,
+  MapPin,
+  Megaphone,
   Monitor,
   Moon,
   PawPrint,
@@ -34,11 +36,14 @@ import {
 } from 'lucide-react';
 import { motion, MotionConfig } from 'motion/react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { sortProductsWithPremiumFirst } from '../lib/sellerBadges';
+import { partitionByBuyerLocation } from '../lib/nearbyBazaar';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { FEATURED_BRANDS } from '../data/catalog';
 import { ProductCard } from '../components/ProductCard';
 import { DynamicHeroSlider } from '../components/DynamicHeroSlider';
 import { DynamicDealsSlider } from '../components/DynamicDealsSlider';
+import { safeArray } from '../lib/safeArrays';
 
 const CATEGORY_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   Monitor,
@@ -74,40 +79,82 @@ export const HomePage: React.FC = () => {
     toggleDarkMode,
     t,
     translateCat,
+    getSellerBadgeInfo,
+    selectedCountry,
+    setSelectedCountry,
+    selectedCity,
+    setSelectedCity,
+    onlyMyCity,
+    setOnlyMyCity,
   } = useMarketplace();
   const { config, websiteName } = useSiteConfig();
 
   const categories = useMemo(() => {
-    const configCatMap = new Map(config.categories.map((c) => [c.id, c]));
-    return marketplaceCategories
+    const configCats = safeArray(config?.categories);
+    const configCatMap = new Map(configCats.map((c) => [c.id, c]));
+    return safeArray(marketplaceCategories)
       .filter((c) => c.active !== false)
       .map((c) => {
         const override = configCatMap.get(c.id);
         return {
           ...c,
+          subcategories: safeArray<string>(c.subcategories),
           imageUrl: override?.imageUrl || '',
           customLink: override?.customLink || '',
         };
       });
-  }, [config.categories, marketplaceCategories]);
+  }, [config?.categories, marketplaceCategories]);
 
-  const products = marketplaceProducts;
+  const safeSellers = useMemo(() => safeArray(sellers), [sellers]);
+
+  const sellerLocationMap = useMemo(() => {
+    const map = new Map<string, { city?: string; country?: string }>();
+    for (const s of safeSellers) {
+      map.set(s.sellerId, { city: s.city, country: s.country });
+    }
+    return map;
+  }, [safeSellers]);
+
+  const products = useMemo(
+    () =>
+      sortProductsWithPremiumFirst(
+        safeArray(marketplaceProducts),
+        (sellerId) => getSellerBadgeInfo(sellerId).level,
+      ),
+    [getSellerBadgeInfo, marketplaceProducts],
+  );
+
+  const cityPartition = useMemo(
+    () =>
+      partitionByBuyerLocation(
+        products,
+        (p) => sellerLocationMap.get(p.sellerId),
+        selectedCountry,
+        selectedCity,
+        onlyMyCity,
+      ),
+    [onlyMyCity, products, selectedCity, selectedCountry, sellerLocationMap],
+  );
+
+  const orderedProducts = cityPartition.sameCity;
+  const otherCityProducts = cityPartition.otherCities;
 
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
   const [showAllCats, setShowAllCats] = useState(false);
 
   const visibleSidebarCats = showAllCats ? categories : categories.slice(0, 11);
-  const trendingFiltered = products.filter((p) => p.isTrending);
-  const trendingProducts = (trendingFiltered.length > 0 ? trendingFiltered : products).slice(0, 5);
-  const bestSellerFiltered = products.filter((p) => p.isBestSeller);
-  const bestSellers = (bestSellerFiltered.length > 0 ? bestSellerFiltered : products).slice(0, 5);
-  const newArrivalFiltered = products.filter((p) => p.isNewArrival);
+  const baseProducts = cityPartition.hasActiveCityFilter ? orderedProducts : products;
+  const trendingFiltered = baseProducts.filter((p) => p.isTrending);
+  const trendingProducts = (trendingFiltered.length > 0 ? trendingFiltered : baseProducts).slice(0, 5);
+  const bestSellerFiltered = baseProducts.filter((p) => p.isBestSeller);
+  const bestSellers = (bestSellerFiltered.length > 0 ? bestSellerFiltered : baseProducts).slice(0, 5);
+  const newArrivalFiltered = baseProducts.filter((p) => p.isNewArrival);
   const sortedNewest = useMemo(
-    () => [...products].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
-    [products],
+    () => [...baseProducts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+    [baseProducts],
   );
   const newArrivals = (newArrivalFiltered.length > 0 ? newArrivalFiltered : sortedNewest).slice(0, 5);
-  const electronics = products
+  const electronics = baseProducts
     .filter((p) => ['electronics', 'mobile-phones', 'computers'].includes(p.categoryId))
     .slice(0, 5);
 
@@ -205,16 +252,20 @@ export const HomePage: React.FC = () => {
                 {hoveredCat.name}
               </div>
               <ul className="space-y-1.5">
-                {hoveredCat.subcategories.map((sub) => (
-                  <li key={sub}>
-                    <button
-                      onClick={() => navigate('category', { categoryId: hoveredCat.id, searchQuery: sub })}
-                      className="text-sm text-slate-600 hover:text-[#0B5ED7] hover:underline cursor-pointer"
-                    >
-                      {sub}
-                    </button>
-                  </li>
-                ))}
+                {safeArray<string>(hoveredCat.subcategories).length === 0 ? (
+                  <li className="text-xs text-slate-400">No items yet</li>
+                ) : (
+                  safeArray<string>(hoveredCat.subcategories).map((sub) => (
+                    <li key={sub}>
+                      <button
+                        onClick={() => navigate('category', { categoryId: hoveredCat.id, searchQuery: sub })}
+                        className="text-sm text-slate-600 hover:text-[#0B5ED7] hover:underline cursor-pointer"
+                      >
+                        {sub}
+                      </button>
+                    </li>
+                  ))
+                )}
               </ul>
               <button
                 onClick={() => navigate('category', { categoryId: hoveredCat.id })}
@@ -260,6 +311,72 @@ export const HomePage: React.FC = () => {
           );
         })}
       </motion.section>
+
+      {/* I Want This (Buyer Request) Banner */}
+      <section className="rounded-2xl bg-gradient-to-r from-[#0B1F3A] via-[#0B3B78] to-[#0B5ED7] text-white p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+            <Megaphone className="w-5 h-5 text-white" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="font-display font-extrabold text-base sm:text-lg leading-tight">
+              I Want This
+            </h2>
+            <p className="text-xs sm:text-sm text-blue-100 mt-0.5">
+              Can&apos;t find what you need? Post your request and approved sellers will send you offers.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('buyer-requests')}
+          className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-white text-[#0B1F3A] hover:bg-blue-50 text-xs sm:text-sm font-bold shrink-0 cursor-pointer transition-colors"
+        >
+          <span>I Want This</span>
+          <ArrowRight className="w-4 h-4 text-[#0B5ED7]" />
+        </button>
+      </section>
+
+      {/* Active Nearby Sellers Filter Bar */}
+      {cityPartition.hasActiveLocationFilter && (
+        <section className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-[#0B1F3A]">
+            <MapPin className="w-4 h-4 text-[#0B5ED7] shrink-0" />
+            <span>
+              Nearby Sellers: showing{' '}
+              <strong className="text-[#0B5ED7]">
+                {[selectedCity, selectedCountry].filter(Boolean).join(', ')}
+              </strong>{' '}
+              first
+              <span className="text-slate-500"> ({orderedProducts.length} items)</span>
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOnlyMyCity(!onlyMyCity)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                onlyMyCity
+                  ? 'bg-[#0B5ED7] text-white border-[#0B5ED7]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-[#0B5ED7]'
+              }`}
+            >
+              My City Only
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCountry('');
+                setSelectedCity('');
+                setOnlyMyCity(false);
+              }}
+              className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+            >
+              All Locations
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* 4. Today's Deal (Dynamic Animated Slider) */}
       <DynamicDealsSlider />
@@ -403,18 +520,42 @@ export const HomePage: React.FC = () => {
         </section>
       )}
 
+      {/* From Other Cities (when buyer picks a location and My City Only is OFF) */}
+      {cityPartition.hasActiveLocationFilter && !onlyMyCity && otherCityProducts.length > 0 && (
+        <section className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-5">
+          <div className="flex items-center justify-between mb-4 gap-2">
+            <motion.h2 {...revealHeadingProps} className="font-display font-bold text-base sm:text-lg text-slate-900 flex items-center gap-2 truncate">
+              <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+              <span className="truncate">From Other Cities</span>
+            </motion.h2>
+            <button
+              type="button"
+              onClick={() => setOnlyMyCity(true)}
+              className="text-xs font-semibold text-[#0B5ED7] hover:underline cursor-pointer shrink-0"
+            >
+              My City Only
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
+            {otherCityProducts.slice(0, 10).map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* 11. Verified Seller Storefronts */}
       <section>
         <div className="flex items-center justify-between mb-4 gap-2">
           <motion.h2 {...revealHeadingProps} className="font-display font-bold text-base sm:text-lg text-slate-900 truncate">{t.verifiedStorefronts}</motion.h2>
         </div>
-        {sellers.length === 0 ? (
+        {safeSellers.length === 0 ? (
           <div className="bg-white rounded-xl border border-slate-200/80 p-6 text-center text-xs text-slate-500">
             No approved seller storefronts published yet.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {sellers.slice(0, 4).map((seller) => (
+            {safeSellers.slice(0, 4).map((seller) => (
               <button
                 key={seller.sellerId}
                 onClick={() => navigate('seller-store', { sellerId: seller.sellerId })}
@@ -516,11 +657,11 @@ export const HomePage: React.FC = () => {
       )}
 
       {/* Testimonials Section (Editable from Admin) */}
-      {config.testimonials.length > 0 && (
+      {safeArray(config?.testimonials).length > 0 && (
         <section>
           <motion.h2 {...revealHeadingProps} className="font-display font-bold text-lg text-slate-900 mb-4">Customer Reviews</motion.h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {config.testimonials.map((item) => (
+            {safeArray(config?.testimonials).map((item) => (
               <div
                 key={item.id}
                 className="bg-white rounded-xl border border-slate-200/80 p-4 flex flex-col gap-3"

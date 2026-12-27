@@ -25,6 +25,7 @@ import { formatPrice } from '../../data/catalog';
 import { exportToCsv } from '../../lib/adminPermissions';
 import { getOrderStatusLabel } from '../../lib/orderTracking';
 import { CurrencyCode, PayoutRequest, Product, SellerOrder } from '../../types/marketplace';
+import { safeArray } from '../../lib/safeArrays';
 import {
   AccountHealthMetrics,
   DATE_FILTER_OPTIONS,
@@ -67,7 +68,14 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
   showToast,
   onNavigateTab,
 }) => {
-  const validOrders = filteredOrders.filter(
+  const safeFilteredOrders = safeArray(filteredOrders);
+  const safeAllOrders = safeArray(allOrders);
+  const safeProducts = safeArray(products);
+  const safePayouts = safeArray(payouts);
+  const safeSalesSeries = safeArray(salesSeries);
+  const safeTopSelling = safeArray(topSellingProducts);
+
+  const validOrders = safeFilteredOrders.filter(
     (o) => o.fulfillmentStatus !== 'cancelled' && o.fulfillmentStatus !== 'refunded',
   );
   const grossSales = validOrders.reduce((s, o) => s + (Number(o.subtotal) || 0), 0);
@@ -75,7 +83,7 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
   const netRevenue = validOrders.reduce((s, o) => s + (Number(o.sellerNetAmount) || 0), 0);
   const avgOrderVal = validOrders.length > 0 ? grossSales / validOrders.length : 0;
   const unitsSold = validOrders.reduce(
-    (s, o) => s + (o.items?.reduce((acc, i) => acc + (i.quantity || 1), 0) || 1),
+    (s, o) => s + (safeArray(o.items).reduce((acc, i) => acc + (i.quantity || 1), 0) || 1),
     0,
   );
 
@@ -137,7 +145,7 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
             </h2>
             <div className="h-60 min-w-0">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={210}>
-                <AreaChart data={salesSeries}>
+                <AreaChart data={safeSalesSeries}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E5EAF2" vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#758197' }} />
                   <YAxis tick={{ fontSize: 11, fill: '#758197' }} width={48} />
@@ -174,7 +182,7 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
             </h2>
             <div className="h-60 min-w-0">
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={210}>
-                <BarChart data={salesSeries}>
+                <BarChart data={safeSalesSeries}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E5EAF2" vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#758197' }} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#758197' }} width={36} />
@@ -199,7 +207,7 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
               Download Reports <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          {topSellingProducts.length === 0 ? (
+          {safeTopSelling.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#758197]">
               No product sales found in this period.
             </div>
@@ -215,7 +223,7 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5EAF2]">
-                  {topSellingProducts.map((tp) => (
+                  {safeTopSelling.map((tp) => (
                     <tr key={tp.productId}>
                       <td className="px-4 py-2.5 font-semibold text-[#17233B]">{tp.title}</td>
                       <td className="px-4 py-2.5 text-right tabular-nums">{tp.unitsSold}</td>
@@ -241,21 +249,21 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
     const reportCards = [
       {
         title: 'Orders & Commission Ledger CSV',
-        desc: `Export all ${allOrders.length} seller sub-orders with buyer city, commission deduction, net earning, courier, and tracking status.`,
-        countLabel: `${allOrders.length} records`,
+        desc: `Export all ${safeAllOrders.length} seller sub-orders with buyer city, commission deduction, net earning, courier, and tracking status.`,
+        countLabel: `${safeAllOrders.length} records`,
         onDownload: () => {
-          if (allOrders.length === 0) {
+          if (safeAllOrders.length === 0) {
             showToast('No orders to export yet.', 'info');
             return;
           }
           exportToCsv(`abbasihub-orders-report-${todayIso}.csv`, [
             ['SubOrder ID', 'Order ID', 'Buyer', 'City', 'Items', 'Subtotal', 'Commission', 'Net Earning', 'Status', 'Courier', 'Tracking #', 'Created At'],
-            ...allOrders.map((o) => [
+            ...safeAllOrders.map((o) => [
               o.id,
               o.orderId,
               o.buyerName,
               o.city,
-              o.items?.map((i) => `${i.title} x${i.quantity}`).join(' | ') || '',
+              safeArray(o.items).map((i) => `${i.title} x${i.quantity}`).join(' | ') || '',
               o.subtotal,
               o.commissionAmount,
               o.sellerNetAmount,
@@ -270,16 +278,16 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
       },
       {
         title: 'Catalog & Stock Valuation CSV',
-        desc: `Export all ${products.length} product listings with SKU, price, stock levels, shipping fee, and listing visibility status.`,
-        countLabel: `${products.length} listings`,
+        desc: `Export all ${safeProducts.length} product listings with SKU, price, stock levels, shipping fee, and listing visibility status.`,
+        countLabel: `${safeProducts.length} listings`,
         onDownload: () => {
-          if (products.length === 0) {
+          if (safeProducts.length === 0) {
             showToast('No products to export yet.', 'info');
             return;
           }
           exportToCsv(`abbasihub-inventory-report-${todayIso}.csv`, [
             ['ID', 'SKU', 'Title', 'Category', 'Brand', 'Price', 'Previous Price', 'Stock', 'Inventory Value', 'Status'],
-            ...products.map((p) => [
+            ...safeProducts.map((p) => [
               p.id,
               p.sku,
               p.title,
@@ -297,16 +305,16 @@ export const SellerBusinessPanels: React.FC<BusinessPanelsProps> = ({
       },
       {
         title: 'Payouts & Withdrawals Statement CSV',
-        desc: `Export all ${payouts.length} payout requests including bank/wallet channel, amount, status, and admin payment reference.`,
-        countLabel: `${payouts.length} payouts`,
+        desc: `Export all ${safePayouts.length} payout requests including bank/wallet channel, amount, status, and admin payment reference.`,
+        countLabel: `${safePayouts.length} payouts`,
         onDownload: () => {
-          if (payouts.length === 0) {
+          if (safePayouts.length === 0) {
             showToast('No payout requests to export yet.', 'info');
             return;
           }
           exportToCsv(`abbasihub-payouts-report-${todayIso}.csv`, [
             ['Payout ID', 'Method / Bank', 'Account Title', 'Account / IBAN', 'Amount', 'Status', 'Paid Via', 'Created At'],
-            ...payouts.map((po) => [
+            ...safePayouts.map((po) => [
               po.id,
               po.bankName,
               po.accountTitle,

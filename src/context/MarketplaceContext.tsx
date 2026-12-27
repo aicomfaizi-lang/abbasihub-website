@@ -36,6 +36,11 @@ import {
 } from '../lib/financialLedger';
 import { notifyAdminNewSellerRequest } from '../lib/sellerNotifications';
 import {
+  CloudinaryVideoSettings,
+  isValidUploadedVideoUrl,
+  validateProductVideoLink,
+} from '../lib/productVideos';
+import {
   AccountRole,
   AppMode,
   AppNotification,
@@ -149,6 +154,26 @@ import {
   mergeCatalogProducts,
   mergeCatalogSellers,
 } from '../lib/demoModeHelpers';
+import {
+  DEFAULT_SELLER_BADGE_CONFIG,
+  ResolvedSellerBadgeInfo,
+  SELLER_BADGES_CONFIG_DOC,
+  normalizeSellerBadgeConfig,
+  recalculateAndSaveSellerBadge,
+  resolveEffectiveSellerBadge,
+} from '../lib/sellerBadges';
+import { SellerBadgeConfig, SellerBadgeLevel } from '../types/marketplace';
+import {
+  CITIES_CONFIG_DOC,
+  DEFAULT_CITIES,
+  normalizeCityList,
+  readStoredBuyerCity,
+  readStoredBuyerCountry,
+  readStoredOnlyMyCity,
+  writeStoredBuyerCity,
+  writeStoredBuyerCountry,
+  writeStoredOnlyMyCity,
+} from '../lib/nearbyBazaar';
 import {
   PAYMENT_LOCKED_TOAST,
   PAYMENT_LOCKS_STORAGE_KEY,
@@ -307,6 +332,23 @@ interface MarketplaceContextValue {
   paymentMethodLogos: Partial<Record<PaymentControlKey, string>>;
   setPaymentMethodLocked: (key: PaymentControlKey, locked: boolean) => Promise<void>;
   setPaymentMethodLogo: (key: PaymentControlKey, url: string) => Promise<void>;
+  cloudinarySettings: CloudinaryVideoSettings;
+  saveCloudinarySettings: (next: CloudinaryVideoSettings) => Promise<void>;
+  sellerBadgeConfig: SellerBadgeConfig;
+  saveSellerBadgeConfig: (next: SellerBadgeConfig) => Promise<void>;
+  setSellerManualBadge: (sellerId: string, level: SellerBadgeLevel) => Promise<void>;
+  removeSellerManualBadge: (sellerId: string) => Promise<void>;
+  getSellerBadgeInfo: (sellerId?: string | null, sellerOverride?: Partial<SellerStore> | null) => ResolvedSellerBadgeInfo;
+  recalculateSellerBadge: (sellerId?: string | null) => Promise<void>;
+  cityList: string[];
+  saveCityList: (cities: string[]) => Promise<void>;
+  selectedCountry: string;
+  setSelectedCountry: (country: string) => void;
+  selectedCity: string;
+  setSelectedCity: (city: string) => void;
+  onlyMyCity: boolean;
+  setOnlyMyCity: (enabled: boolean) => void;
+  reviews: ProductReview[];
 
   // Actions
   placeOrder: (payload: {
@@ -351,6 +393,21 @@ const PREFS_STORAGE_KEY = 'abbasihub_locale_v1';
 const THEME_STORAGE_KEY = 'abbasihub_theme';
 const NOTIFICATIONS_STORAGE_KEY = 'abbasihub_notifications';
 const DEMO_MODE_STORAGE_KEY = 'abbasihub_demo_mode';
+const CLOUDINARY_VIDEO_STORAGE_KEY = 'abbasihub_cloudinary_video_v1';
+
+function loadCachedCloudinarySettings(): CloudinaryVideoSettings {
+  try {
+    const raw = localStorage.getItem(CLOUDINARY_VIDEO_STORAGE_KEY);
+    if (!raw) return { cloudName: '', uploadPreset: '' };
+    const parsed = JSON.parse(raw) as Partial<CloudinaryVideoSettings>;
+    return {
+      cloudName: String(parsed.cloudName || '').trim().slice(0, 120),
+      uploadPreset: String(parsed.uploadPreset || '').trim().slice(0, 120),
+    };
+  } catch {
+    return { cloudName: '', uploadPreset: '' };
+  }
+}
 
 const SAMPLE_PRODUCT_IDS = new Set(INITIAL_PRODUCTS.map((p) => p.id));
 const SAMPLE_SELLER_IDS = new Set(INITIAL_SELLERS.map((s) => s.sellerId));
@@ -669,6 +726,16 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [paymentMethodLogos, setPaymentMethodLogos] = useState<Partial<Record<PaymentControlKey, string>>>(
     loadCachedPaymentLogos,
   );
+  const [cloudinarySettings, setCloudinarySettings] = useState<CloudinaryVideoSettings>(
+    loadCachedCloudinarySettings,
+  );
+  const [sellerBadgeConfig, setSellerBadgeConfig] = useState<SellerBadgeConfig>(
+    DEFAULT_SELLER_BADGE_CONFIG,
+  );
+  const [cityList, setCityList] = useState<string[]>(DEFAULT_CITIES);
+  const [selectedCountry, setSelectedCountryState] = useState<string>(readStoredBuyerCountry);
+  const [selectedCity, setSelectedCityState] = useState<string>(readStoredBuyerCity);
+  const [onlyMyCity, setOnlyMyCityState] = useState<boolean>(readStoredOnlyMyCity);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
@@ -1087,8 +1154,39 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, []);
 
-  // Live-sync global Demo Mode & FBA Lock toggle from Firestore settings/websiteSettings
+  // Live-sync global Demo Mode, FBA Lock & Cloudinary Video Settings from Firestore settings/websiteSettings
+  // with fallback to config/imageHostSettings if settings/websiteSettings rules are not yet published.
   useEffect(() => {
+    let primaryHasCloudinary = false;
+    let unsubCloudinaryFallback: (() => void) | null = null;
+
+    const attachCloudinaryFallback = () => {
+      if (unsubCloudinaryFallback) return;
+      unsubCloudinaryFallback = onSnapshot(
+        doc(db, 'config', 'imageHostSettings'),
+        (snap) => {
+          if (primaryHasCloudinary || !snap.exists()) return;
+          const data = snap.data() as {
+            cloudinaryCloudName?: string;
+            cloudinaryUploadPreset?: string;
+          };
+          const fallbackCloudinary: CloudinaryVideoSettings = {
+            cloudName: String(data.cloudinaryCloudName || '').trim().slice(0, 120),
+            uploadPreset: String(data.cloudinaryUploadPreset || '').trim().slice(0, 120),
+          };
+          setCloudinarySettings(fallbackCloudinary);
+          try {
+            localStorage.setItem(CLOUDINARY_VIDEO_STORAGE_KEY, JSON.stringify(fallbackCloudinary));
+          } catch {
+            // ignore storage errors
+          }
+        },
+        () => {
+          // ignore offline/network errors silently
+        },
+      );
+    };
+
     const unsubSettings = onSnapshot(
       doc(db, WEBSITE_SETTINGS_COLLECTION, WEBSITE_SETTINGS_DOC_ID),
       (snap) => {
@@ -1098,21 +1196,33 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               fbaEnabled?: boolean;
               paymentMethodLocks?: Record<string, boolean>;
               paymentMethodLogos?: Record<string, string>;
+              cloudinaryCloudName?: string;
+              cloudinaryUploadPreset?: string;
             })
           : {};
         const nextDemo = Boolean(data.demoMode);
         const nextFba = Boolean(data.fbaEnabled);
         const nextLocks = resolvePaymentMethodLocks(data.paymentMethodLocks);
         const nextLogos = resolvePaymentMethodLogos(data.paymentMethodLogos);
+        const nextCloudinary: CloudinaryVideoSettings = {
+          cloudName: String(data.cloudinaryCloudName || '').trim().slice(0, 120),
+          uploadPreset: String(data.cloudinaryUploadPreset || '').trim().slice(0, 120),
+        };
+        primaryHasCloudinary = Boolean(nextCloudinary.cloudName && nextCloudinary.uploadPreset);
         setDemoModeState(nextDemo);
         setFbaEnabledState(nextFba);
         setPaymentMethodLocks(nextLocks);
         setPaymentMethodLogos(nextLogos);
+        setCloudinarySettings(nextCloudinary);
+        if (!primaryHasCloudinary) {
+          attachCloudinaryFallback();
+        }
         try {
           localStorage.setItem(DEMO_MODE_STORAGE_KEY, nextDemo ? 'on' : 'off');
           localStorage.setItem(FBA_STORAGE_KEY, nextFba ? 'on' : 'off');
           localStorage.setItem(PAYMENT_LOCKS_STORAGE_KEY, JSON.stringify(nextLocks));
           localStorage.setItem(PAYMENT_LOGOS_STORAGE_KEY, JSON.stringify(nextLogos));
+          localStorage.setItem(CLOUDINARY_VIDEO_STORAGE_KEY, JSON.stringify(nextCloudinary));
         } catch {
           // ignore storage errors
         }
@@ -1124,15 +1234,21 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           setFbaEnabledState(localStorage.getItem(FBA_STORAGE_KEY) === 'on');
           setPaymentMethodLocks(loadCachedPaymentLocks());
           setPaymentMethodLogos(loadCachedPaymentLogos());
+          setCloudinarySettings(loadCachedCloudinarySettings());
         } catch {
           setDemoModeState(false);
           setFbaEnabledState(false);
           setPaymentMethodLocks(loadCachedPaymentLocks());
           setPaymentMethodLogos(loadCachedPaymentLogos());
+          setCloudinarySettings(loadCachedCloudinarySettings());
         }
+        attachCloudinaryFallback();
       },
     );
-    return () => unsubSettings();
+    return () => {
+      unsubSettings();
+      unsubCloudinaryFallback?.();
+    };
   }, []);
 
   // Load dedicated demo collections ONLY when Demo Mode is ON (fallback to static demoCatalog if rules/seeding pending)
@@ -1285,6 +1401,63 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     );
     return () => unsub();
   }, []);
+
+  // Live-sync Nearby Sellers city suggestions from config/citySettings
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'config', CITIES_CONFIG_DOC),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as { cities?: unknown };
+          setCityList(normalizeCityList(data.cities));
+        } else {
+          setCityList(DEFAULT_CITIES);
+        }
+      },
+      () => {
+        // keep defaults on offline error
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  const setSelectedCountry = useCallback((nextCountry: string) => {
+    const clean = nextCountry.trim();
+    setSelectedCountryState(clean);
+    writeStoredBuyerCountry(clean);
+  }, []);
+
+  const setSelectedCity = useCallback((city: string) => {
+    const clean = city.trim();
+    setSelectedCityState(clean);
+    writeStoredBuyerCity(clean);
+  }, []);
+
+  const setOnlyMyCity = useCallback((enabled: boolean) => {
+    setOnlyMyCityState(enabled);
+    writeStoredOnlyMyCity(enabled);
+  }, []);
+
+  const saveCityList = useCallback(
+    async (cities: string[]) => {
+      if (!isAdmin) {
+        showToast('Only Admin can update the cities list.', 'error');
+        return;
+      }
+      const normalized = normalizeCityList(cities);
+      await setDoc(
+        doc(db, 'config', CITIES_CONFIG_DOC),
+        {
+          cities: normalized,
+          updatedAt: new Date().toISOString(),
+          updatedBy: firebaseUser?.email || 'admin',
+        },
+        { merge: true },
+      );
+      setCityList(normalized);
+    },
+    [firebaseUser?.email, isAdmin, showToast],
+  );
   useEffect(() => {
     const isNowOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     wasOfflineRef.current = isNowOffline;
@@ -1592,6 +1765,245 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     },
     [firebaseUser?.email, isAdmin, paymentMethodLocks, showToast],
+  );
+
+  const saveCloudinarySettings = useCallback(
+    async (next: CloudinaryVideoSettings) => {
+      if (!isAdmin) {
+        showToast('Only Admin can update Cloudinary video upload settings.', 'error');
+        return;
+      }
+      const cloudName = String(next.cloudName || '').trim().slice(0, 120);
+      const uploadPreset = String(next.uploadPreset || '').trim().slice(0, 120);
+      const now = new Date().toISOString();
+      try {
+        let savedAny = false;
+        try {
+          await setDoc(
+            doc(db, 'config', 'imageHostSettings'),
+            {
+              cloudinaryCloudName: cloudName,
+              cloudinaryUploadPreset: uploadPreset,
+              updatedAt: now,
+            },
+            { merge: true },
+          );
+          savedAny = true;
+        } catch (err) {
+          console.warn('Could not save config/imageHostSettings:', err);
+        }
+        try {
+          await setDoc(
+            doc(db, WEBSITE_SETTINGS_COLLECTION, WEBSITE_SETTINGS_DOC_ID),
+            {
+              cloudinaryCloudName: cloudName,
+              cloudinaryUploadPreset: uploadPreset,
+              updatedAt: now,
+              updatedBy: firebaseUser?.email || '',
+            },
+            { merge: true },
+          );
+          savedAny = true;
+        } catch (err) {
+          if (!savedAny) throw err;
+          console.warn('Saved Cloudinary settings to config/imageHostSettings; settings/websiteSettings requires updated Firestore rules:', err);
+        }
+        const saved: CloudinaryVideoSettings = { cloudName, uploadPreset };
+        setCloudinarySettings(saved);
+        try {
+          localStorage.setItem(CLOUDINARY_VIDEO_STORAGE_KEY, JSON.stringify(saved));
+        } catch {
+          // ignore storage errors
+        }
+        showToast(
+          cloudName && uploadPreset
+            ? 'Cloudinary video upload settings saved and enabled for sellers.'
+            : 'Cloudinary settings cleared. Direct video upload is now disabled.',
+          'success',
+        );
+      } catch (err) {
+        const msg = formatFriendlyFirestoreError(err, 'Failed to save Cloudinary settings.');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+    },
+    [firebaseUser?.email, isAdmin, showToast],
+  );
+
+  // Live-sync Firestore config/sellerBadges across all users immediately
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'config', SELLER_BADGES_CONFIG_DOC),
+      (snap) => {
+        if (snap.exists()) {
+          setSellerBadgeConfig(
+            normalizeSellerBadgeConfig(snap.data() as Partial<SellerBadgeConfig>),
+          );
+        } else {
+          setSellerBadgeConfig(DEFAULT_SELLER_BADGE_CONFIG);
+        }
+      },
+      () => {
+        // Keep safe defaults on offline/network errors
+      },
+    );
+    return () => unsub();
+  }, []);
+
+  const saveSellerBadgeConfig = useCallback(
+    async (next: SellerBadgeConfig) => {
+      if (!isAdmin) {
+        showToast('Only Admin can update Seller Badge settings.', 'error');
+        return;
+      }
+      const normalized = normalizeSellerBadgeConfig(next);
+      const payload: SellerBadgeConfig = {
+        ...normalized,
+        updatedAt: new Date().toISOString(),
+        updatedBy: firebaseUser?.email || 'admin',
+      };
+      try {
+        await setDoc(doc(db, 'config', SELLER_BADGES_CONFIG_DOC), payload, { merge: true });
+        setSellerBadgeConfig(payload);
+        showToast('Seller Badge settings saved and applied live!', 'success');
+      } catch (err) {
+        const msg = formatFriendlyFirestoreError(err, 'Failed to save Seller Badge settings.');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+    },
+    [firebaseUser?.email, isAdmin, showToast],
+  );
+
+  const setSellerManualBadge = useCallback(
+    async (sellerId: string, level: SellerBadgeLevel) => {
+      if (!isAdmin || !sellerId) return;
+      try {
+        const now = new Date().toISOString();
+        await updateDoc(doc(db, 'sellers', sellerId), {
+          badgeOverrideLevel: level,
+          badgeLevel: level,
+          updatedAt: now,
+        });
+        setRawSellers((prev) =>
+          prev.map((s) =>
+            s.sellerId === sellerId
+              ? { ...s, badgeOverrideLevel: level, badgeLevel: level, updatedAt: now }
+              : s,
+          ),
+        );
+        setMySellerStore((prev) =>
+          prev && prev.sellerId === sellerId
+            ? { ...prev, badgeOverrideLevel: level, badgeLevel: level, updatedAt: now }
+            : prev,
+        );
+        const lvlName =
+          sellerBadgeConfig.levels.find((l) => l.level === level)?.name || `Level ${level}`;
+        showToast(`Manually assigned "${lvlName}" badge.`, 'success');
+      } catch (err) {
+        const msg = formatFriendlyFirestoreError(err, 'Could not assign manual seller badge.');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+    },
+    [isAdmin, sellerBadgeConfig.levels, showToast],
+  );
+
+  const removeSellerManualBadge = useCallback(
+    async (sellerId: string) => {
+      if (!isAdmin || !sellerId) return;
+      try {
+        const now = new Date().toISOString();
+        const sellerObj =
+          rawSellers.find((s) => s.sellerId === sellerId) ||
+          (mySellerStore?.sellerId === sellerId ? mySellerStore : null);
+        const sellerRevs = realReviewsOnly.filter((r) => r.sellerId === sellerId);
+        const autoInfo = resolveEffectiveSellerBadge(
+          { ...(sellerObj || {}), badgeOverrideLevel: null },
+          sellerBadgeConfig,
+          sellerRevs,
+        );
+        await updateDoc(doc(db, 'sellers', sellerId), {
+          badgeOverrideLevel: null,
+          badgeLevel: autoInfo.level,
+          updatedAt: now,
+        });
+        setRawSellers((prev) =>
+          prev.map((s) =>
+            s.sellerId === sellerId
+              ? { ...s, badgeOverrideLevel: null, badgeLevel: autoInfo.level, updatedAt: now }
+              : s,
+          ),
+        );
+        setMySellerStore((prev) =>
+          prev && prev.sellerId === sellerId
+            ? { ...prev, badgeOverrideLevel: null, badgeLevel: autoInfo.level, updatedAt: now }
+            : prev,
+        );
+        showToast('Manual badge removed. Seller returned to automatic badge.', 'success');
+      } catch (err) {
+        const msg = formatFriendlyFirestoreError(err, 'Could not remove manual seller badge.');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+    },
+    [isAdmin, mySellerStore, rawSellers, realReviewsOnly, sellerBadgeConfig, showToast],
+  );
+
+  const getSellerBadgeInfo = useCallback(
+    (sellerId?: string | null, sellerOverride?: Partial<SellerStore> | null): ResolvedSellerBadgeInfo => {
+      const sellerObj =
+        sellerOverride ||
+        (sellerId ? sellers.find((s) => s.sellerId === sellerId) : undefined) ||
+        (sellerId && mySellerStore?.sellerId === sellerId ? mySellerStore : undefined);
+      const sellerRevs = sellerId
+        ? realReviewsOnly.filter((r) => r.sellerId === sellerId)
+        : [];
+      return resolveEffectiveSellerBadge(sellerObj, sellerBadgeConfig, sellerRevs);
+    },
+    [mySellerStore, realReviewsOnly, sellerBadgeConfig, sellers],
+  );
+
+  const recalculateSellerBadge = useCallback(
+    async (sellerId?: string | null) => {
+      if (!sellerId) return;
+      const sellerObj =
+        rawSellers.find((s) => s.sellerId === sellerId) ||
+        (mySellerStore?.sellerId === sellerId ? mySellerStore : null);
+      const metrics = await recalculateAndSaveSellerBadge(sellerId, sellerBadgeConfig, sellerObj);
+      if (metrics) {
+        const hasOverride =
+          sellerObj?.badgeOverrideLevel === 1 ||
+          sellerObj?.badgeOverrideLevel === 2 ||
+          sellerObj?.badgeOverrideLevel === 3 ||
+          sellerObj?.badgeOverrideLevel === 4;
+        const nextLevel = resolveEffectiveSellerBadge(
+          { ...(sellerObj || {}), badgeStats: metrics },
+          sellerBadgeConfig,
+        ).level;
+        setRawSellers((prev) =>
+          prev.map((s) =>
+            s.sellerId === sellerId
+              ? {
+                  ...s,
+                  badgeStats: metrics,
+                  ...(hasOverride ? {} : { badgeLevel: nextLevel }),
+                }
+              : s,
+          ),
+        );
+        setMySellerStore((prev) =>
+          prev && prev.sellerId === sellerId
+            ? {
+                ...prev,
+                badgeStats: metrics,
+                ...(hasOverride ? {} : { badgeLevel: nextLevel }),
+              }
+            : prev,
+        );
+      }
+    },
+    [mySellerStore, rawSellers, sellerBadgeConfig],
   );
 
   const setPaymentMethodLogo = useCallback(
@@ -3256,6 +3668,25 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         rawPayload.imageUrl = normalizedImages[0];
       }
 
+      if (product.videoLink !== undefined) {
+        const videoCheck = validateProductVideoLink(String(product.videoLink || ''), false);
+        if (!videoCheck.valid) {
+          showToast(videoCheck.error || 'Invalid product video link.', 'error');
+          throw new Error(videoCheck.error || 'Invalid product video link.');
+        }
+        rawPayload.videoLink = videoCheck.normalizedUrl;
+        rawPayload.videoPlatform = videoCheck.platform || '';
+      }
+
+      if (product.uploadedVideoUrl !== undefined) {
+        const cleanUploaded = String(product.uploadedVideoUrl || '').trim();
+        if (cleanUploaded && !isValidUploadedVideoUrl(cleanUploaded)) {
+          showToast('Uploaded video URL must be a valid HTTPS link.', 'error');
+          throw new Error('Uploaded video URL must be a valid HTTPS link.');
+        }
+        rawPayload.uploadedVideoUrl = cleanUploaded;
+      }
+
       if (estimateFirestoreDocBytes(rawPayload) > PRODUCT_DOC_SAFE_MAX_BYTES) {
         showToast(PRODUCT_SIZE_WARNING_MESSAGE, 'error');
         throw new Error(PRODUCT_SIZE_WARNING_MESSAGE);
@@ -3302,6 +3733,9 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
               ...(rawPayload.previousPrice !== undefined ? { previousPrice: rawPayload.previousPrice } : {}),
               ...(rawPayload.imageUrl !== undefined ? { imageUrl: rawPayload.imageUrl } : {}),
               ...(rawPayload.images !== undefined ? { images: rawPayload.images } : {}),
+              ...(rawPayload.videoLink !== undefined ? { videoLink: rawPayload.videoLink } : {}),
+              ...(rawPayload.videoPlatform !== undefined ? { videoPlatform: rawPayload.videoPlatform } : {}),
+              ...(rawPayload.uploadedVideoUrl !== undefined ? { uploadedVideoUrl: rawPayload.uploadedVideoUrl } : {}),
             })
           : setDoc(prodRef, payload);
         const timeoutPromise = new Promise<never>((_, reject) => {
@@ -3498,6 +3932,23 @@ export const MarketplaceProvider: React.FC<{ children: React.ReactNode }> = ({ c
     paymentMethodLogos,
     setPaymentMethodLocked,
     setPaymentMethodLogo,
+    cloudinarySettings,
+    saveCloudinarySettings,
+    sellerBadgeConfig,
+    saveSellerBadgeConfig,
+    setSellerManualBadge,
+    removeSellerManualBadge,
+    getSellerBadgeInfo,
+    recalculateSellerBadge,
+    cityList,
+    saveCityList,
+    selectedCountry,
+    setSelectedCountry,
+    selectedCity,
+    setSelectedCity,
+    onlyMyCity,
+    setOnlyMyCity,
+    reviews: realReviewsOnly,
     placeOrder,
     quickViewProduct,
     setQuickViewProduct,

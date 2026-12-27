@@ -693,7 +693,7 @@ describe('ROLE-BASED BOTTOM NAVIGATION WORKFLOWS', () => {
     assert.deepEqual([...BUYER_BOTTOM_NAV_IDS], [
       'home',
       'categories',
-      'wishlist',
+      'videos',
       'cart',
       'account',
     ]);
@@ -940,7 +940,7 @@ describe('FBA / FBM FULFILLMENT & ADMIN LOCK WORKFLOWS', () => {
 
     const fbaBadge = getFulfillmentBadgeMeta('FBA', true);
     assert.equal(fbaBadge.mode, 'FBA');
-    assert.equal(fbaBadge.label, 'AbbasiHub Fulfilled');
+    assert.equal(fbaBadge.label, 'ABBASIHUB Fulfilled');
     assert.equal(fbaBadge.isAbbasiHubFulfilled, true);
 
     const fbmBadge = getFulfillmentBadgeMeta('FBM', true);

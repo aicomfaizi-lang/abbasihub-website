@@ -32,6 +32,7 @@ import {
   StaticPageDoc,
   UserProfile,
 } from '../../types/marketplace';
+import { safeArray } from '../../lib/safeArrays';
 
 const cardCls = 'bg-white rounded-xl border border-slate-200 overflow-hidden';
 const thCls = 'px-4 py-3 text-left text-xs text-slate-500 font-semibold bg-slate-50 border-b border-slate-100 whitespace-nowrap';
@@ -86,11 +87,14 @@ export const ShippingManagementPanel: React.FC<{
     }
   };
 
+  const safeZones = safeArray(zones);
+  const safeSellers = safeArray(sellers);
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="font-display font-extrabold text-xl text-slate-900 flex items-center gap-2">
-          <Truck className="w-5 h-5 text-[#0B5ED7]" /> Shipping Management ({zones.length})
+          <Truck className="w-5 h-5 text-[#0B5ED7]" /> Shipping Management ({safeZones.length})
         </h1>
         <p className="text-xs text-slate-500">Configure shipping methods, zones, weight-based fees, free shipping rules, and delivery estimates.</p>
       </div>
@@ -111,7 +115,7 @@ export const ShippingManagementPanel: React.FC<{
         <input value={estDays} onChange={(e) => setEstDays(e.target.value)} placeholder="Est. Delivery (e.g. 2-4 days)" className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
         <select value={sellerId} onChange={(e) => setSellerId(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white lg:col-span-2">
           <option value="">All Sellers (Global Rule)</option>
-          {sellers.map((s) => <option key={s.sellerId} value={s.sellerId}>{s.storeName}</option>)}
+          {safeSellers.map((s) => <option key={s.sellerId} value={s.sellerId}>{s.storeName}</option>)}
         </select>
         <button type="submit" className="h-9 px-4 rounded-lg bg-[#0B5ED7] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer lg:col-span-2">
           <Plus className="w-4 h-4" /> Save Shipping Zone
@@ -132,12 +136,12 @@ export const ShippingManagementPanel: React.FC<{
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {zones.length === 0 ? (
-                <tr><td colSpan={6} className="px-4 py-10 text-center text-xs text-slate-400">No shipping zones configured yet.</td></tr>
+              {safeZones.length === 0 ? (
+                <tr><td colSpan={6} className="px-4 py-10 text-center text-xs text-slate-400">No items yet</td></tr>
               ) : (
-                zones.map((z) => (
+                safeZones.map((z) => (
                   <tr key={z.id}>
-                    <td className={tdCls}><div className="font-bold text-slate-900">{z.name}</div><div className="text-[11px] text-slate-500">{z.region} · {z.cities.join(', ') || 'All cities'}</div></td>
+                    <td className={tdCls}><div className="font-bold text-slate-900">{z.name}</div><div className="text-[11px] text-slate-500">{z.region} · {safeArray(z.cities).join(', ') || 'All cities'}</div></td>
                     <td className={tdCls}><div>{z.method}</div><div className="text-[11px] text-slate-500">{z.estimatedDays}</div></td>
                     <td className={`${tdCls} tabular-nums font-semibold`}>{formatPkr(z.flatFee)} / {formatPkr(z.weightRatePerKg || 0)}/kg</td>
                     <td className={`${tdCls} tabular-nums`}>{formatPkr(z.freeShippingAbove || 0)}</td>
@@ -238,11 +242,14 @@ export const CouponsPromotionsPanel: React.FC<{
     }
   };
 
+  const safeCoupons = safeArray(coupons);
+  const safeCouponSellers = safeArray(sellers);
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="font-display font-extrabold text-xl text-slate-900 flex items-center gap-2">
-          <Tag className="w-5 h-5 text-[#0B5ED7]" /> Coupons &amp; Promotions ({coupons.length})
+          <Tag className="w-5 h-5 text-[#0B5ED7]" /> Coupons &amp; Promotions ({safeCoupons.length})
         </h1>
         <p className="text-xs text-slate-500">Create percentage or fixed discount codes with usage limits, expiry dates, and seller restrictions.</p>
       </div>
@@ -261,7 +268,7 @@ export const CouponsPromotionsPanel: React.FC<{
         <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 text-xs" />
         <select value={sellerId} onChange={(e) => setSellerId(e.target.value)} className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white lg:col-span-2">
           <option value="">Platform-wide Coupon</option>
-          {sellers.map((s) => <option key={s.sellerId} value={s.sellerId}>{s.storeName} Only</option>)}
+          {safeCouponSellers.map((s) => <option key={s.sellerId} value={s.sellerId}>{s.storeName} Only</option>)}
         </select>
         <button type="submit" className="h-9 px-4 rounded-lg bg-[#0B5ED7] text-white text-xs font-bold cursor-pointer lg:col-span-2">
           Create Coupon
@@ -283,10 +290,10 @@ export const CouponsPromotionsPanel: React.FC<{
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {coupons.length === 0 ? (
-                <tr><td colSpan={7} className="px-4 py-10 text-center text-xs text-slate-400">No coupons created yet.</td></tr>
+              {safeCoupons.length === 0 ? (
+                <tr><td colSpan={7} className="px-4 py-10 text-center text-xs text-slate-400">No items yet</td></tr>
               ) : (
-                coupons.map((c) => (
+                safeCoupons.map((c) => (
                   <tr key={c.id}>
                     <td className={`${tdCls} font-mono font-extrabold text-[#0B5ED7]`}>{c.code}</td>
                     <td className={`${tdCls} font-bold`}>{c.type === 'percentage' ? `${c.value}%` : formatPkr(c.value)}</td>
@@ -354,15 +361,20 @@ export const AnalyticsReportsPanel: React.FC<{
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
+  const safeOrders = safeArray(orders);
+  const safeSellerOrders = safeArray(sellerOrders);
+  const safeCustomers = safeArray(customers);
+  const safeSellers = safeArray(sellers);
+
   const filteredOrders = useMemo(() => {
-    return orders.filter((o) => {
+    return safeOrders.filter((o) => {
       if (!o.createdAt) return true;
       const d = o.createdAt.slice(0, 10);
       if (fromDate && d < fromDate) return false;
       if (toDate && d > toDate) return false;
       return true;
     });
-  }, [fromDate, orders, toDate]);
+  }, [fromDate, safeOrders, toDate]);
 
   const totals = useMemo(() => {
     const approvedDelivered = filteredOrders.filter(isApprovedDeliveredOrder);
@@ -371,16 +383,16 @@ export const AnalyticsReportsPanel: React.FC<{
     const totalRefunds = filteredOrders
       .filter((o) => o.orderStatus === 'refunded' || o.paymentStatus === 'refunded')
       .reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
-    const totalCommission = sellerOrders
+    const totalCommission = safeSellerOrders
       .filter(
         (so) =>
           so.fulfillmentStatus === 'delivered' && approvedDeliveredIds.has(so.orderId),
       )
       .reduce((s, so) => s + (Number(so.commissionAmount) || 0), 0);
     const approvedSellerOwnerIds = new Set(
-      sellers.filter((s) => s.status === 'approved').map((s) => s.ownerId).filter(Boolean),
+      safeSellers.filter((s) => s.status === 'approved').map((s) => s.ownerId).filter(Boolean),
     );
-    const totalSellerEarnings = customers
+    const totalSellerEarnings = safeCustomers
       .filter(
         (u) =>
           (u.isSeller === true && u.sellerStatus === 'approved') ||
@@ -388,7 +400,7 @@ export const AnalyticsReportsPanel: React.FC<{
       )
       .reduce((s, u) => s + getSellerWalletBalance(u), 0);
     return { totalSales, totalRefunds, totalCommission, totalSellerEarnings, count: filteredOrders.length };
-  }, [customers, filteredOrders, sellerOrders, sellers]);
+  }, [filteredOrders, safeCustomers, safeSellerOrders, safeSellers]);
 
   const groupedSeries = useMemo(() => {
     const map = new Map<string, { label: string; sales: number; orders: number }>();
@@ -414,7 +426,7 @@ export const AnalyticsReportsPanel: React.FC<{
   const paymentBreakdown = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of filteredOrders.filter(isApprovedDeliveredOrder)) {
-      const k = (o.paymentMethod || 'cod').replace(/_/g, ' ');
+      const k = String(o.paymentMethod || 'cod').replace(/_/g, ' ');
       map.set(k, (map.get(k) || 0) + (Number(o.grandTotal) || 0));
     }
     return Array.from(map.entries()).map(([method, total]) => ({ method, total }));
@@ -461,7 +473,7 @@ export const AnalyticsReportsPanel: React.FC<{
         <div className="bg-white rounded-xl border border-slate-200 p-4"><div className="text-[11px] text-slate-500">Admin Commission</div><div className="font-display font-extrabold text-lg text-emerald-700 tabular-nums">{formatPkr(totals.totalCommission)}</div></div>
         <div className="bg-white rounded-xl border border-slate-200 p-4"><div className="text-[11px] text-slate-500">Seller Earnings</div><div className="font-display font-extrabold text-lg text-[#0B5ED7] tabular-nums">{formatPkr(totals.totalSellerEarnings)}</div></div>
         <div className="bg-white rounded-xl border border-slate-200 p-4"><div className="text-[11px] text-slate-500">Total Refunds</div><div className="font-display font-extrabold text-lg text-rose-600 tabular-nums">{formatPkr(totals.totalRefunds)}</div></div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4"><div className="text-[11px] text-slate-500">Registered Customers</div><div className="font-display font-extrabold text-lg tabular-nums">{customers.length}</div></div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4"><div className="text-[11px] text-slate-500">Registered Customers</div><div className="font-display font-extrabold text-lg tabular-nums">{safeCustomers.length}</div></div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -517,8 +529,9 @@ export const WebsiteBannersAndPagesPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ staticPages, onRefresh, onLog, showToast }) => {
+  const safeStaticPages = safeArray(staticPages);
   const [selectedSlug, setSelectedSlug] = useState('about-us');
-  const currentPage = staticPages.find((p) => p.slug === selectedSlug);
+  const currentPage = safeStaticPages.find((p) => p.slug === selectedSlug);
   const [pageContent, setPageContent] = useState(currentPage?.content || '');
 
   const handleSaveStaticPage = async () => {
@@ -552,7 +565,7 @@ export const WebsiteBannersAndPagesPanel: React.FC<{
               key={p.slug}
               onClick={() => {
                 setSelectedSlug(p.slug);
-                setPageContent(staticPages.find((sp) => sp.slug === p.slug)?.content || '');
+                setPageContent(safeStaticPages.find((sp) => sp.slug === p.slug)?.content || '');
               }}
               className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${selectedSlug === p.slug ? 'bg-[#0B5ED7] text-white' : 'bg-slate-100 text-slate-700'}`}
             >

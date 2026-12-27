@@ -41,6 +41,7 @@ import {
 } from '../../types/marketplace';
 import { formatPkr } from '../../lib/adminPermissions';
 import { getSellerWalletBalance } from '../../lib/walletBalances';
+import { safeArray } from '../../lib/safeArrays';
 import { WebsiteControlsCard } from './SuperAdminPanels';
 
 const CHART_COLORS = ['#0B5ED7', '#10B981', '#F59E0B', '#EF4444', '#6366F1', '#0EA5E9'];
@@ -82,9 +83,18 @@ export const AdminDashboardOverview: React.FC<{
   onRefreshAll,
   loading,
 }) => {
+  const safeSellers = safeArray(sellers);
+  const safeRequests = safeArray(requests);
+  const safeCustomers = safeArray(customers);
+  const safeProducts = safeArray(products);
+  const safeOrders = safeArray(orders);
+  const safeSellerOrders = safeArray(sellerOrders);
+  const safePayouts = safeArray(payouts);
+  const safeDisputes = safeArray(disputes);
+
   const approvedDeliveredOrders = useMemo(
-    () => orders.filter(isApprovedDeliveredOrder),
-    [orders],
+    () => safeOrders.filter(isApprovedDeliveredOrder),
+    [safeOrders],
   );
   const approvedDeliveredOrderIds = useMemo(
     () => new Set(approvedDeliveredOrders.map((o) => o.id)),
@@ -92,30 +102,30 @@ export const AdminDashboardOverview: React.FC<{
   );
 
   const stats = useMemo(() => {
-    const pendingSellerReqs = requests.filter((r) => r.status === 'pending').length;
-    const approvedSellersList = sellers.filter((s) => s.status === 'approved');
+    const pendingSellerReqs = safeRequests.filter((r) => r.status === 'pending').length;
+    const approvedSellersList = safeSellers.filter((s) => s.status === 'approved');
     const approvedSellers = approvedSellersList.length;
     const approvedSellerOwnerIds = new Set(
       approvedSellersList.map((s) => s.ownerId).filter(Boolean),
     );
     const rejectedSellers =
-      requests.filter((r) => r.status === 'rejected').length +
-      sellers.filter((s) => s.status === 'rejected').length;
+      safeRequests.filter((r) => r.status === 'rejected').length +
+      safeSellers.filter((s) => s.status === 'rejected').length;
 
-    const totalCustomers = customers.length;
-    const pendingProducts = products.filter(
+    const totalCustomers = safeCustomers.length;
+    const pendingProducts = safeProducts.filter(
       (p) => p.moderationStatus === 'pending' || p.status === 'draft',
     ).length;
-    const approvedProducts = products.filter(
+    const approvedProducts = safeProducts.filter(
       (p) => p.status === 'active' && p.moderationStatus !== 'rejected' && p.moderationStatus !== 'suspended',
     ).length;
-    const rejectedProducts = products.filter((p) => p.moderationStatus === 'rejected').length;
+    const rejectedProducts = safeProducts.filter((p) => p.moderationStatus === 'rejected').length;
 
-    const pendingOrders = orders.filter((o) =>
+    const pendingOrders = safeOrders.filter((o) =>
       ['pending', 'placed', 'confirmed', 'packed'].includes(o.orderStatus),
     ).length;
     const completedOrders = approvedDeliveredOrders.length;
-    const cancelledOrders = orders.filter((o) => o.orderStatus === 'cancelled').length;
+    const cancelledOrders = safeOrders.filter((o) => o.orderStatus === 'cancelled').length;
 
     // STRICT: Total Revenue = SUM of orders where orderStatus == 'delivered' AND payment approved by admin
     const totalRevenue = approvedDeliveredOrders.reduce(
@@ -124,7 +134,7 @@ export const AdminDashboardOverview: React.FC<{
     );
 
     // STRICT: Admin Commission = SUM of commission from ONLY approved delivered orders
-    const deliveredApprovedSOs = sellerOrders.filter(
+    const deliveredApprovedSOs = safeSellerOrders.filter(
       (so) => so.fulfillmentStatus === 'delivered' && approvedDeliveredOrderIds.has(so.orderId),
     );
     const adminCommission = deliveredApprovedSOs.reduce(
@@ -133,7 +143,7 @@ export const AdminDashboardOverview: React.FC<{
     );
 
     // STRICT: Seller Earnings = SUM of sellerWalletBalance from ONLY approved sellers
-    const sellerEarnings = customers
+    const sellerEarnings = safeCustomers
       .filter(
         (u) =>
           (u.isSeller === true && u.sellerStatus === 'approved') ||
@@ -141,29 +151,29 @@ export const AdminDashboardOverview: React.FC<{
       )
       .reduce((s, u) => s + getSellerWalletBalance(u), 0);
 
-    const pendingSellerPayouts = payouts
+    const pendingSellerPayouts = safePayouts
       .filter((p) => p.status === 'pending' || p.status === 'approved')
       .reduce((s, p) => s + (Number(p.amount) || 0), 0);
 
-    const totalRefunds = orders
+    const totalRefunds = safeOrders
       .filter((o) => o.orderStatus === 'refunded' || o.paymentStatus === 'refunded')
       .reduce((s, o) => s + (Number(o.grandTotal) || 0), 0);
 
-    const openDisputes = disputes.filter((d) =>
+    const openDisputes = safeDisputes.filter((d) =>
       ['open', 'investigating', 'escalated'].includes(d.status),
     ).length;
 
     return {
-      totalSellers: sellers.length,
+      totalSellers: safeSellers.length,
       pendingSellerReqs,
       approvedSellers,
       rejectedSellers,
       totalCustomers,
-      totalProducts: products.length,
+      totalProducts: safeProducts.length,
       pendingProducts,
       approvedProducts,
       rejectedProducts,
-      totalOrders: orders.length,
+      totalOrders: safeOrders.length,
       pendingOrders,
       completedOrders,
       cancelledOrders,
@@ -177,20 +187,20 @@ export const AdminDashboardOverview: React.FC<{
   }, [
     approvedDeliveredOrderIds,
     approvedDeliveredOrders,
-    customers,
-    disputes,
-    orders,
-    payouts,
-    products,
-    requests,
-    sellerOrders,
-    sellers,
+    safeCustomers,
+    safeDisputes,
+    safeOrders,
+    safePayouts,
+    safeProducts,
+    safeRequests,
+    safeSellerOrders,
+    safeSellers,
   ]);
 
   // Real monthly revenue & commission strictly from approved delivered orders
   const monthlySeries = useMemo(() => {
     const map = new Map<string, { month: string; revenue: number; orders: number; commission: number }>();
-    for (const o of orders) {
+    for (const o of safeOrders) {
       if (!o.createdAt) continue;
       const d = new Date(o.createdAt);
       if (Number.isNaN(d.getTime())) continue;
@@ -203,7 +213,7 @@ export const AdminDashboardOverview: React.FC<{
       curr.orders += 1;
       map.set(key, curr);
     }
-    for (const so of sellerOrders) {
+    for (const so of safeSellerOrders) {
       if (
         !so.createdAt ||
         so.fulfillmentStatus !== 'delivered' ||
@@ -223,21 +233,21 @@ export const AdminDashboardOverview: React.FC<{
       .sort(([a], [b]) => a.localeCompare(b))
       .slice(-12)
       .map(([, val]) => val);
-  }, [approvedDeliveredOrderIds, orders, sellerOrders]);
+  }, [approvedDeliveredOrderIds, safeOrders, safeSellerOrders]);
 
   const orderStatusBreakdown = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const o of orders) {
-      const k = (o.orderStatus || 'pending').replace(/_/g, ' ');
+    for (const o of safeOrders) {
+      const k = String(o.orderStatus || 'pending').replace(/_/g, ' ');
       counts[k] = (counts[k] || 0) + 1;
     }
     return Object.entries(counts).map(([name, value]) => ({ name, value }));
-  }, [orders]);
+  }, [safeOrders]);
 
   const topSellingProducts = useMemo(() => {
     const map = new Map<string, { id: string; title: string; qty: number; revenue: number }>();
     for (const o of approvedDeliveredOrders) {
-      for (const item of o.items || []) {
+      for (const item of safeArray(o.items)) {
         const curr = map.get(item.productId) || {
           id: item.productId,
           title: item.title || item.productId,
@@ -256,7 +266,7 @@ export const AdminDashboardOverview: React.FC<{
 
   const topSellers = useMemo(() => {
     const map = new Map<string, { id: string; name: string; sales: number; orders: number; commission: number }>();
-    for (const so of sellerOrders) {
+    for (const so of safeSellerOrders) {
       if (so.fulfillmentStatus !== 'delivered' || !approvedDeliveredOrderIds.has(so.orderId)) {
         continue;
       }
@@ -275,19 +285,19 @@ export const AdminDashboardOverview: React.FC<{
     return Array.from(map.values())
       .sort((a, b) => b.sales - a.sales)
       .slice(0, 5);
-  }, [approvedDeliveredOrderIds, sellerOrders]);
+  }, [approvedDeliveredOrderIds, safeSellerOrders]);
 
   const recentOrders = useMemo(
-    () => [...orders].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 5),
-    [orders],
+    () => [...safeOrders].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 5),
+    [safeOrders],
   );
 
   const recentSellerRegs = useMemo(
     () =>
-      [...requests]
+      [...safeRequests]
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
         .slice(0, 5),
-    [requests],
+    [safeRequests],
   );
 
   const kpiCards = [

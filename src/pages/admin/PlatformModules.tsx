@@ -20,6 +20,7 @@ import {
   Shield,
   Trash2,
   Truck,
+  Video,
   X,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
@@ -44,6 +45,8 @@ import {
   GeneralSettingsConfig,
   SupportTicket,
 } from '../../types/marketplace';
+import { CloudinaryVideoSettings } from '../../lib/productVideos';
+import { normalizeGeneralSettingsConfig, safeArray } from '../../lib/safeArrays';
 
 const cardCls = 'bg-white rounded-xl border border-slate-200 overflow-hidden';
 const thCls = 'px-4 py-3 text-left text-xs text-slate-500 font-semibold bg-slate-50 border-b border-slate-100 whitespace-nowrap';
@@ -58,6 +61,7 @@ export const NotificationsPanel: React.FC<{
   onCreateNotification: (n: Omit<AppNotification, 'id' | 'read' | 'createdAt'>) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ notifications, onRefresh, onCreateNotification, showToast }) => {
+  const safeNotifications = safeArray(notifications);
   const [audience, setAudience] = useState<AppNotification['audience']>('all');
   const [type, setType] = useState<AppNotification['type']>('system');
   const [title, setTitle] = useState('');
@@ -66,10 +70,10 @@ export const NotificationsPanel: React.FC<{
 
   const filtered = useMemo(
     () =>
-      notifications
+      safeNotifications
         .filter((n) => (filterRead === 'all' ? true : filterRead === 'unread' ? !n.read : n.read))
         .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
-    [filterRead, notifications],
+    [filterRead, safeNotifications],
   );
 
   const handleSend = async (e: React.FormEvent) => {
@@ -88,7 +92,7 @@ export const NotificationsPanel: React.FC<{
   };
 
   const markAllRead = async () => {
-    for (const n of notifications.filter((x) => !x.read).slice(0, 30)) {
+    for (const n of safeNotifications.filter((x) => !x.read).slice(0, 30)) {
       await updateDoc(doc(db, 'notifications', n.id), { read: true }).catch(() => {});
     }
     showToast('Marked visible notifications as read.', 'info');
@@ -100,7 +104,7 @@ export const NotificationsPanel: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display font-extrabold text-xl text-slate-900 flex items-center gap-2">
-            <Bell className="w-5 h-5 text-[#0B5ED7]" /> Notifications ({notifications.filter((n) => !n.read).length} unread)
+            <Bell className="w-5 h-5 text-[#0B5ED7]" /> Notifications ({safeNotifications.filter((n) => !n.read).length} unread)
           </h1>
           <p className="text-xs text-slate-500">In-app marketplace alerts for orders, sellers, payouts, refunds, and complaints. Email/SMS requires SMTP/Twilio keys.</p>
         </div>
@@ -209,17 +213,18 @@ export const SupportTicketsPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ tickets, adminEmail, onRefresh, onLog, showToast }) => {
+  const safeTickets = safeArray(tickets);
   const [selected, setSelected] = useState<SupportTicket | null>(null);
   const [replyText, setReplyText] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
-  const filtered = tickets.filter((t) => statusFilter === 'all' || t.status === statusFilter);
+  const filtered = safeTickets.filter((t) => statusFilter === 'all' || t.status === statusFilter);
 
   const sendReply = async () => {
     if (!selected || !replyText.trim()) return;
     const now = new Date().toISOString();
     const replies = [
-      ...(selected.replies || []),
+      ...safeArray(selected.replies),
       { id: `R-${Date.now()}`, senderRole: 'admin' as const, senderName: adminEmail, message: replyText.trim(), createdAt: now },
     ];
     try {
@@ -303,7 +308,7 @@ export const SupportTicketsPanel: React.FC<{
               </div>
               <div className="text-xs bg-slate-50 p-3 rounded-lg">{selected.message}</div>
               <div className="space-y-2 max-h-52 overflow-y-auto">
-                {(selected.replies || []).map((r) => (
+                {safeArray(selected.replies).map((r) => (
                   <div key={r.id} className={`p-2.5 rounded-lg text-xs ${r.senderRole === 'admin' ? 'bg-blue-50 text-slate-900 ml-6' : 'bg-slate-100 mr-6'}`}>
                     <div className="font-bold text-[10px] uppercase text-[#0B5ED7]">{r.senderName}</div>
                     <div>{r.message}</div>
@@ -335,6 +340,7 @@ export const AdminManagementPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ admins, currentAdminEmail, isSuperAdminRole, onRefresh, onLog, showToast }) => {
+  const safeAdmins = safeArray(admins);
   const [uid, setUid] = useState('');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -390,7 +396,7 @@ export const AdminManagementPanel: React.FC<{
     <div className="space-y-4">
       <div>
         <h1 className="font-display font-extrabold text-xl text-slate-900 flex items-center gap-2">
-          <Shield className="w-5 h-5 text-[#0B5ED7]" /> Admin Management &amp; RBAC ({admins.length})
+          <Shield className="w-5 h-5 text-[#0B5ED7]" /> Admin Management &amp; RBAC ({safeAdmins.length})
         </h1>
         <p className="text-xs text-slate-500">Assign admin roles and menu permissions enforced by both UI navigation and Firestore Security Rules.</p>
       </div>
@@ -406,7 +412,7 @@ export const AdminManagementPanel: React.FC<{
               onChange={(e) => {
                 const next = e.target.value as AdminRoleKey;
                 setRole(next);
-                setPermissions(ROLE_DEFAULT_PERMISSIONS[next]);
+                setPermissions(safeArray(ROLE_DEFAULT_PERMISSIONS[next]));
               }}
               className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white font-semibold"
             >
@@ -420,12 +426,12 @@ export const AdminManagementPanel: React.FC<{
               <div className="text-[11px] font-bold text-slate-600 mb-2">Allowed Menus for this Role:</div>
               <div className="flex flex-wrap gap-1.5">
                 {ALL_ADMIN_MENUS.map((m) => {
-                  const active = permissions.includes(m);
+                  const active = safeArray(permissions).includes(m);
                   return (
                     <button
                       type="button"
                       key={m}
-                      onClick={() => setPermissions((prev) => active ? prev.filter((x) => x !== m) : [...prev, m])}
+                      onClick={() => setPermissions((prev) => active ? safeArray(prev).filter((x) => x !== m) : [...safeArray(prev), m])}
                       className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase cursor-pointer ${active ? 'bg-[#0B5ED7] text-white' : 'bg-slate-100 text-slate-500'}`}
                     >
                       {m}
@@ -452,14 +458,14 @@ export const AdminManagementPanel: React.FC<{
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {admins.length === 0 ? (
+              {safeAdmins.length === 0 ? (
                 <tr><td colSpan={5} className="px-4 py-10 text-center text-xs text-slate-400">Primary Super Admin accounts are managed via allowlist. Add delegated role admins above.</td></tr>
               ) : (
-                admins.map((a) => (
+                safeAdmins.map((a) => (
                   <tr key={a.uid}>
                     <td className={tdCls}><div className="font-bold">{a.displayName}</div><div className="text-[11px] text-slate-500">{a.email}</div></td>
                     <td className={`${tdCls} font-bold text-[#0B5ED7]`}>{ADMIN_ROLE_LABELS[a.role] || a.role}</td>
-                    <td className={`${tdCls} text-[11px]`}>{(a.permissions || []).length} menus</td>
+                    <td className={`${tdCls} text-[11px]`}>{safeArray(a.permissions).length} menus</td>
                     <td className={tdCls}>
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${a.active ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                         {a.active ? 'Active' : 'Inactive'}
@@ -520,6 +526,8 @@ export const GeneralSettingsPanel: React.FC<{
   fbaEnabled?: boolean;
   togglingFba?: boolean;
   onToggleFba?: (next: boolean) => Promise<void>;
+  cloudinarySettings?: CloudinaryVideoSettings;
+  onSaveCloudinarySettings?: (next: CloudinaryVideoSettings) => Promise<void>;
 }> = ({
   settings,
   onSaveSettings,
@@ -530,18 +538,49 @@ export const GeneralSettingsPanel: React.FC<{
   fbaEnabled = false,
   togglingFba = false,
   onToggleFba,
+  cloudinarySettings,
+  onSaveCloudinarySettings,
 }) => {
   const { websiteName } = useSiteConfig();
   const [subTab, setSubTab] = useState<'general' | 'footer' | 'fulfillment' | 'currency' | 'hero' | 'deals'>('general');
-  const [draft, setDraft] = useState<GeneralSettingsConfig>(settings);
+  const [draft, setDraft] = useState<GeneralSettingsConfig>(() => normalizeGeneralSettingsConfig(settings));
+  const [cloudNameDraft, setCloudNameDraft] = useState(cloudinarySettings?.cloudName || '');
+  const [uploadPresetDraft, setUploadPresetDraft] = useState(cloudinarySettings?.uploadPreset || '');
+  const [savingCloudinary, setSavingCloudinary] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resettingData, setResettingData] = useState(false);
   const canResetMarketplace = isPrimarySuperAdminEmail(adminEmail);
 
   useEffect(() => {
-    setDraft(settings);
+    setDraft(normalizeGeneralSettingsConfig(settings));
   }, [settings]);
+
+  useEffect(() => {
+    setCloudNameDraft(cloudinarySettings?.cloudName || '');
+    setUploadPresetDraft(cloudinarySettings?.uploadPreset || '');
+  }, [cloudinarySettings?.cloudName, cloudinarySettings?.uploadPreset]);
+
+  const handleSaveCloudinary = async () => {
+    if (!onSaveCloudinarySettings) return;
+    setSavingCloudinary(true);
+    try {
+      await onSaveCloudinarySettings({
+        cloudName: cloudNameDraft.trim(),
+        uploadPreset: uploadPresetDraft.trim(),
+      });
+      await safeLog(
+        'cloudinary_video_settings_saved',
+        'settings',
+        'websiteSettings',
+        cloudNameDraft.trim() && uploadPresetDraft.trim()
+          ? `Enabled Cloudinary video uploads (cloud: ${cloudNameDraft.trim()})`
+          : 'Cleared Cloudinary video upload settings (disabled direct MP4 upload)',
+      );
+    } finally {
+      setSavingCloudinary(false);
+    }
+  };
 
   const safeLog = onLog || (async () => {});
   const safeToast = showToast || (() => {});
@@ -789,6 +828,87 @@ export const GeneralSettingsPanel: React.FC<{
             </div>
           </div>
 
+          {/* Cloudinary Product Video Upload Settings */}
+          <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="font-display font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                  <Video className="w-4 h-4 text-[#0B5ED7]" />
+                  Cloudinary Video Upload Settings
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Enable direct MP4 product video uploads (max 30 seconds, max 20 MB) for sellers using an unsigned Cloudinary upload preset. Never enter API secrets here.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingCloudinary || !onSaveCloudinarySettings}
+                onClick={() => void handleSaveCloudinary()}
+                className="h-9 px-4 rounded-lg bg-[#0B5ED7] hover:bg-[#094BB0] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {savingCloudinary ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  'Save Cloudinary Settings'
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="admin-cloudinary-cloud-name"
+                  className="text-[11px] font-bold text-slate-600 block mb-1"
+                >
+                  Cloud Name
+                </label>
+                <input
+                  id="admin-cloudinary-cloud-name"
+                  type="text"
+                  value={cloudNameDraft}
+                  onChange={(e) => setCloudNameDraft(e.target.value)}
+                  placeholder="e.g. your-cloud-name"
+                  maxLength={120}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="admin-cloudinary-upload-preset"
+                  className="text-[11px] font-bold text-slate-600 block mb-1"
+                >
+                  Upload Preset (Unsigned)
+                </label>
+                <input
+                  id="admin-cloudinary-upload-preset"
+                  type="text"
+                  value={uploadPresetDraft}
+                  onChange={(e) => setUploadPresetDraft(e.target.value)}
+                  placeholder="e.g. product_videos_unsigned"
+                  maxLength={120}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs outline-none focus:border-[#0B5ED7]"
+                />
+              </div>
+            </div>
+
+            <div className="text-[11px] text-slate-500">
+              {cloudNameDraft.trim() && uploadPresetDraft.trim() ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Direct MP4 video upload is configured and enabled for sellers.
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-amber-700 font-semibold">
+                  <Lock className="w-3.5 h-3.5" />
+                  Empty — direct MP4 video upload is hidden/disabled for sellers (&quot;Video upload is not enabled by admin.&quot;). Video links still work.
+                </span>
+              )}
+            </div>
+          </section>
+
           {canResetMarketplace && onResetAllData && (
             <section className="bg-red-50/70 rounded-xl border border-red-200 p-5 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -886,13 +1006,14 @@ export const GeneralSettingsPanel: React.FC<{
 // 22. ACTIVITY LOGS (Immutable Audit Trail)
 // =========================================================================
 export const ActivityLogsPanel: React.FC<{ logs: ActivityLog[] }> = ({ logs }) => {
+  const safeLogs = safeArray(logs);
   const [search, setSearch] = useState('');
   const [moduleFilter, setModuleFilter] = useState('all');
 
-  const modules = useMemo(() => Array.from(new Set(logs.map((l) => l.module).filter(Boolean))), [logs]);
+  const modules = useMemo(() => Array.from(new Set(safeLogs.map((l) => l.module).filter(Boolean))), [safeLogs]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return logs
+    return safeLogs
       .filter((l) => {
         if (moduleFilter !== 'all' && l.module !== moduleFilter) return false;
         if (!q) return true;
@@ -904,7 +1025,7 @@ export const ActivityLogsPanel: React.FC<{ logs: ActivityLog[] }> = ({ logs }) =
         );
       })
       .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
-  }, [logs, moduleFilter, search]);
+  }, [safeLogs, moduleFilter, search]);
 
   return (
     <div className="space-y-4">

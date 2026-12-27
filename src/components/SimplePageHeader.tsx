@@ -24,6 +24,10 @@ function getPageTitle(view: AppView, categoryName?: string, websiteName = 'ABBAS
       return 'Seller Account';
     case 'account':
       return 'Buyer Account';
+    case 'videos':
+      return 'Videos';
+    case 'buyer-requests':
+      return 'I Want This';
     case 'wishlist':
       return 'Wishlist';
     case 'compare':

@@ -1,18 +1,25 @@
 import React, { useState } from 'react';
-import { Check, MapPin, MessageSquare, RotateCcw, Star, Store } from 'lucide-react';
+import { Check, MapPin, MessageCircle, MessageSquare, RotateCcw, Star, Store } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { ProductCard } from '../components/ProductCard';
 import { SellerChatBox } from '../components/SellerChatBox';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { SellerBadgePill } from '../components/SellerBadgePill';
+import { buildSellerWhatsAppUrl } from '../lib/sellerBadges';
+import { safeArray } from '../lib/safeArrays';
 
 export const SellerStorefrontPage: React.FC = () => {
-  const { sellers, products, selectedSellerId, firebaseUser, userProfile, navigate, showToast } =
+  const { sellers, products, selectedSellerId, firebaseUser, userProfile, navigate, showToast, getSellerBadgeInfo } =
     useMarketplace();
+  const { websiteName } = useSiteConfig();
   const [following, setFollowing] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
 
-  const seller = sellers.find((s) => s.sellerId === selectedSellerId) || sellers[0];
-  const storeProducts = products.filter((p) => p.sellerId === seller?.sellerId);
+  const safeSellers = safeArray(sellers);
+  const safeProducts = safeArray(products);
+  const seller = safeSellers.find((s) => s.sellerId === selectedSellerId) || safeSellers[0];
+  const storeProducts = safeProducts.filter((p) => p.sellerId === seller?.sellerId);
 
   if (!seller) {
     return (
@@ -36,6 +43,15 @@ export const SellerStorefrontPage: React.FC = () => {
   }
 
   const chatId = firebaseUser ? `${seller.sellerId}_${firebaseUser.uid}` : '';
+  const sellerBadge = getSellerBadgeInfo(seller.sellerId, seller);
+  const whatsappUrl = sellerBadge.canShowWhatsApp
+    ? buildSellerWhatsAppUrl({
+        phone: seller.whatsappNumber,
+        productTitle: `${seller.storeName} products`,
+        formattedPrice: 'Store Inquiry',
+        websiteName,
+      })
+    : '';
 
   return (
     <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -73,6 +89,7 @@ export const SellerStorefrontPage: React.FC = () => {
                 {seller.status === 'approved' && !seller.isBlocked && (
                   <VerifiedBadge size="md" showLabel />
                 )}
+                <SellerBadgePill level={sellerBadge.level} config={sellerBadge.levelConfig} size="sm" />
               </div>
               <p className="text-sm text-slate-600 mt-0.5 break-words">{seller.tagline}</p>
               <div className="flex items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-1.5 flex-wrap">
@@ -90,7 +107,7 @@ export const SellerStorefrontPage: React.FC = () => {
                   ({seller.reviewCount ?? 0} {(seller.reviewCount ?? 0) === 1 ? 'review' : 'reviews'})
                 </span>
                 <span className="flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" /> {[seller.city, seller.country].filter(Boolean).join(', ') || 'Global Store'}
+                  <MapPin className="w-3.5 h-3.5 text-[#0B5ED7]" /> {[seller.area, seller.city, seller.country].filter(Boolean).join(', ') || 'Global Store'}
                 </span>
                 <span className="tabular-nums">{storeProducts.length} Products</span>
                 <span className="tabular-nums">{(seller.followersCount ?? 0) + (following ? 1 : 0)} Followers</span>
@@ -114,27 +131,41 @@ export const SellerStorefrontPage: React.FC = () => {
               {following ? 'Following' : 'Follow Store'}
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!firebaseUser) {
-                  showToast('Please sign in first to chat with this seller.', 'info');
-                  navigate('account');
-                  return;
-                }
-                setChatOpen((v) => !v);
-              }}
-              className="h-10 px-4 rounded-lg border border-[#0B5ED7] text-[#0B5ED7] bg-blue-50/50 hover:bg-blue-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <MessageSquare className="w-4 h-4" />
-              Chat Here
-            </button>
+            {sellerBadge.canChat && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!firebaseUser) {
+                    showToast('Please sign in first to chat with this seller.', 'info');
+                    navigate('account');
+                    return;
+                  }
+                  setChatOpen((v) => !v);
+                }}
+                className="h-10 px-4 rounded-lg border border-[#0B5ED7] text-[#0B5ED7] bg-blue-50/50 hover:bg-blue-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <MessageSquare className="w-4 h-4" />
+                Chat Here
+              </button>
+            )}
+
+            {whatsappUrl && (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-10 px-4 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                WhatsApp
+              </a>
+            )}
           </div>
         </div>
       </div>
 
       {/* In-App Live Chat Box */}
-      {chatOpen && firebaseUser && (
+      {chatOpen && sellerBadge.canChat && firebaseUser && (
         <SellerChatBox
           chatId={chatId}
           currentUserId={firebaseUser.uid}

@@ -63,6 +63,7 @@ import {
   UserProfile,
   WalletTransaction,
 } from '../../types/marketplace';
+import { safeArray } from '../../lib/safeArrays';
 
 const PAGE_SIZE = 10;
 const cardCls = 'bg-white rounded-xl border border-slate-200 overflow-hidden';
@@ -81,6 +82,11 @@ export const CustomerManagementPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ customers, orders, disputes, walletTransactions, onRefresh, onLog, showToast }) => {
+  const safeCustomers = safeArray(customers);
+  const safeOrders = safeArray(orders);
+  const safeDisputes = safeArray(disputes);
+  const safeWalletTx = safeArray(walletTransactions);
+
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'deactivated' | 'blocked'>('all');
   const [page, setPage] = useState(1);
@@ -92,7 +98,7 @@ export const CustomerManagementPanel: React.FC<{
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return customers.filter((u) => {
+    return safeCustomers.filter((u) => {
       const status = u.accountStatus || 'active';
       if (statusFilter !== 'all' && status !== statusFilter) return false;
       if (!q) return true;
@@ -104,7 +110,7 @@ export const CustomerManagementPanel: React.FC<{
         (u.city || '').toLowerCase().includes(q)
       );
     });
-  }, [customers, search, statusFilter]);
+  }, [safeCustomers, search, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -173,9 +179,9 @@ export const CustomerManagementPanel: React.FC<{
     }
   };
 
-  const custOrders = selected ? orders.filter((o) => o.buyerId === selected.uid) : [];
-  const custDisputes = selected ? disputes.filter((d) => d.buyerId === selected.uid) : [];
-  const custTx = selected ? walletTransactions.filter((t) => t.userId === selected.uid) : [];
+  const custOrders = selected ? safeOrders.filter((o) => o.buyerId === selected.uid) : [];
+  const custDisputes = selected ? safeDisputes.filter((d) => d.buyerId === selected.uid) : [];
+  const custTx = selected ? safeWalletTx.filter((t) => t.userId === selected.uid) : [];
 
   return (
     <div className="space-y-4">
@@ -199,7 +205,7 @@ export const CustomerManagementPanel: React.FC<{
                 u.role,
                 u.accountStatus || 'active',
                 u.city || '',
-                orders.filter((o) => o.buyerId === u.uid).length,
+                safeOrders.filter((o) => o.buyerId === u.uid).length,
               ]),
             ])
           }
@@ -254,7 +260,7 @@ export const CustomerManagementPanel: React.FC<{
               ) : (
                 paged.map((u) => {
                   const status = u.accountStatus || 'active';
-                  const orderCount = orders.filter((o) => o.buyerId === u.uid).length;
+                  const orderCount = safeOrders.filter((o) => o.buyerId === u.uid).length;
                   return (
                     <tr key={u.uid} className="hover:bg-slate-50/60">
                       <td className={tdCls}>
@@ -404,10 +410,10 @@ export const CustomerManagementPanel: React.FC<{
                 </div>
                 {loadingAddr ? (
                   <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
-                ) : addresses.length === 0 ? (
+                ) : safeArray(addresses).length === 0 ? (
                   <p className="text-xs text-slate-400">No saved addresses.</p>
                 ) : (
-                  addresses.map((a) => (
+                  safeArray(addresses).map((a) => (
                     <div key={a.id} className="text-xs border-b border-slate-100 pb-1.5">
                       <span className="font-bold">{a.label}:</span> {a.addressLine}, {a.city}
                     </div>
@@ -447,6 +453,10 @@ export const ProductManagementPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ products, categories, sellers, adminUid, onRefresh, onLog, showToast }) => {
+  const safeProducts = safeArray(products);
+  const safeCategories = safeArray(categories);
+  const safeSellers = safeArray(sellers);
+
   const [search, setSearch] = useState('');
   const [sellerFilter, setSellerFilter] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
@@ -463,8 +473,8 @@ export const ProductManagementPanel: React.FC<{
     title: '',
     sku: '',
     brand: '',
-    categoryId: categories[0]?.id || 'electronics',
-    sellerId: sellers[0]?.sellerId || 'seller-official',
+    categoryId: safeCategories[0]?.id || 'electronics',
+    sellerId: safeSellers[0]?.sellerId || 'seller-official',
     price: '',
     previousPrice: '',
     stock: '10',
@@ -475,7 +485,7 @@ export const ProductManagementPanel: React.FC<{
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = products.filter((p) => {
+    const list = safeProducts.filter((p) => {
       if (sellerFilter !== 'all' && p.sellerId !== sellerFilter) return false;
       if (catFilter !== 'all' && p.categoryId !== catFilter) return false;
       if (statusFilter !== 'all' && (p.moderationStatus || p.status) !== statusFilter && p.status !== statusFilter) return false;
@@ -493,7 +503,7 @@ export const ProductManagementPanel: React.FC<{
       if (sortBy === 'stock_low') return (Number(a.stock) || 0) - (Number(b.stock) || 0);
       return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
     });
-  }, [catFilter, products, search, sellerFilter, sortBy, statusFilter]);
+  }, [catFilter, safeProducts, search, sellerFilter, sortBy, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -669,11 +679,11 @@ export const ProductManagementPanel: React.FC<{
         />
         <select value={sellerFilter} onChange={(e) => { setSellerFilter(e.target.value); setPage(1); }} className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs">
           <option value="all">All Sellers</option>
-          {sellers.map((s) => <option key={s.sellerId} value={s.sellerId}>{s.storeName}</option>)}
+          {safeSellers.map((s) => <option key={s.sellerId} value={s.sellerId}>{s.storeName}</option>)}
         </select>
         <select value={catFilter} onChange={(e) => { setCatFilter(e.target.value); setPage(1); }} className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs">
           <option value="all">All Categories</option>
-          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          {safeCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs">
           <option value="all">All Statuses</option>
@@ -794,7 +804,7 @@ export const ProductManagementPanel: React.FC<{
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1">Category</label>
                 <select value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white">
-                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  {safeCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
               <div>
@@ -869,6 +879,10 @@ export const CategoriesAttributesPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({ categories, products, brands, attributes, onSaveCategory, onDeleteCategory, onRefresh, onLog, showToast }) => {
+  const safeCategories = safeArray(categories);
+  const safeProducts = safeArray(products);
+  const safeBrands = safeArray(brands);
+  const safeAttributes = safeArray(attributes);
   const [subTab, setSubTab] = useState<'categories' | 'brands' | 'attributes'>('categories');
   const [catName, setCatName] = useState('');
   const [catSubs, setCatSubs] = useState('');
@@ -1001,9 +1015,9 @@ export const CategoriesAttributesPanel: React.FC<{
         </div>
         <div className="flex gap-1.5">
           {([
-            { id: 'categories', label: `Categories (${categories.length})`, icon: FolderTree },
-            { id: 'brands', label: `Brands (${brands.length})`, icon: Tag },
-            { id: 'attributes', label: `Attributes (${attributes.length})`, icon: Layers },
+            { id: 'categories', label: `Categories (${safeCategories.length})`, icon: FolderTree },
+            { id: 'brands', label: `Brands (${safeBrands.length})`, icon: Tag },
+            { id: 'attributes', label: `Attributes (${safeAttributes.length})`, icon: Layers },
           ] as const).map((t) => {
             const Icon = t.icon;
             return (
@@ -1052,22 +1066,31 @@ export const CategoriesAttributesPanel: React.FC<{
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {categories.map((c) => {
-                    const count = products.filter((p) => p.categoryId === c.id).length;
+                  {safeCategories.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-10 text-center text-xs text-slate-400">
+                        No items yet
+                      </td>
+                    </tr>
+                  ) : (
+                  safeCategories.map((c) => {
+                    const count = safeProducts.filter((p) => p.categoryId === c.id).length;
+                    const subs = safeArray<string>(c.subcategories);
                     return (
                       <tr key={c.id}>
                         <td className={`${tdCls} font-bold text-slate-900`}>{c.name}</td>
-                        <td className={tdCls}>{(c.subcategories || []).join(', ') || '—'}</td>
+                        <td className={tdCls}>{subs.join(', ') || '—'}</td>
                         <td className={`${tdCls} font-bold tabular-nums`}>{count}</td>
                         <td className={tdCls}>
                           <div className="flex gap-1.5">
-                            <button onClick={() => { setEditingCat(c); setCatName(c.name); setCatSubs((c.subcategories || []).join(', ')); }} className="h-7 px-2.5 rounded bg-blue-50 text-[#0B5ED7] text-[11px] font-semibold cursor-pointer">Edit</button>
+                            <button onClick={() => { setEditingCat(c); setCatName(c.name); setCatSubs(subs.join(', ')); }} className="h-7 px-2.5 rounded bg-blue-50 text-[#0B5ED7] text-[11px] font-semibold cursor-pointer">Edit</button>
                             <button onClick={() => requestDeleteCategory(c)} className="h-7 px-2.5 rounded bg-red-50 text-red-700 text-[11px] font-semibold cursor-pointer">Delete</button>
                           </div>
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1083,7 +1106,7 @@ export const CategoriesAttributesPanel: React.FC<{
           </form>
           <div className={cardCls}>
             <div className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {brands.length === 0 ? <p className="col-span-full text-xs text-slate-400">No brands added yet.</p> : brands.map((b) => (
+              {safeBrands.length === 0 ? <p className="col-span-full text-xs text-slate-400">No items yet</p> : safeBrands.map((b) => (
                 <div key={b.id} className="border border-slate-200 rounded-lg p-3 flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-900 truncate">{b.name}</span>
                   <button
@@ -1121,11 +1144,11 @@ export const CategoriesAttributesPanel: React.FC<{
           </form>
           <div className={cardCls}>
             <div className="divide-y divide-slate-100">
-              {attributes.length === 0 ? <p className="p-6 text-center text-xs text-slate-400">No product attributes created yet.</p> : attributes.map((a) => (
+              {safeAttributes.length === 0 ? <p className="p-6 text-center text-xs text-slate-400">No items yet</p> : safeAttributes.map((a) => (
                 <div key={a.id} className="p-4 flex items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-bold text-slate-900">{a.name} <span className="uppercase text-[10px] text-[#0B5ED7] ml-1">{a.type}</span></div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{a.values.join(', ')}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">{safeArray(a.values).join(', ') || '—'}</div>
                   </div>
                   <button
                     onClick={async () => {
@@ -1156,7 +1179,7 @@ export const CategoriesAttributesPanel: React.FC<{
               <strong>{reassignTarget.cat.name}</strong> has <strong>{reassignTarget.count}</strong> products. Choose a destination category before deleting:
             </p>
             <select value={reassignTarget.targetId} onChange={(e) => setReassignTarget({ ...reassignTarget, targetId: e.target.value })} className="w-full h-10 px-3 rounded-lg border border-slate-200 text-xs bg-white">
-              {categories.filter((c) => c.id !== reassignTarget.cat.id).map((c) => (
+              {safeCategories.filter((c) => c.id !== reassignTarget.cat.id).map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>

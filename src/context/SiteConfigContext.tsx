@@ -336,25 +336,58 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     root.style.setProperty('--site-bg', config.theme.backgroundColor || '#F4F6F9');
   }, [config.theme]);
 
-  // Listen to Firestore settings/websiteSettings for live Website Name & Tagline updates
+  // Listen to Firestore settings/websiteSettings (with config/generalSettings fallback) for live Website Name & Tagline updates
   useEffect(() => {
+    let primaryLoaded = false;
+    let unsubFallback: (() => void) | null = null;
+
+    const attachFallback = () => {
+      if (unsubFallback) return;
+      unsubFallback = onSnapshot(
+        doc(db, 'config', 'generalSettings'),
+        (snap) => {
+          if (primaryLoaded || !snap.exists()) return;
+          const data = snap.data() as { siteName?: unknown; tagline?: unknown };
+          if (typeof data.siteName === 'string' || typeof data.tagline === 'string') {
+            applyResolvedBrandLocally(
+              typeof data.siteName === 'string' ? data.siteName : undefined,
+              typeof data.tagline === 'string' ? data.tagline : undefined,
+            );
+          }
+        },
+        () => {
+          // ignore offline/network errors silently
+        },
+      );
+    };
+
     const unsub = onSnapshot(
       doc(db, 'settings', 'websiteSettings'),
       (snap) => {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          attachFallback();
+          return;
+        }
         const data = snap.data() as { siteName?: unknown; tagline?: unknown };
         if (typeof data.siteName === 'string' || typeof data.tagline === 'string') {
+          primaryLoaded = true;
           applyResolvedBrandLocally(
             typeof data.siteName === 'string' ? data.siteName : undefined,
             typeof data.tagline === 'string' ? data.tagline : undefined,
           );
+        } else {
+          attachFallback();
         }
       },
       () => {
-        // ignore offline/network errors silently
+        // Fallback cleanly to config/generalSettings if settings/websiteSettings rules are not yet published
+        attachFallback();
       },
     );
-    return () => unsub();
+    return () => {
+      unsub();
+      unsubFallback?.();
+    };
   }, [applyResolvedBrandLocally]);
 
   // Listen to Firestore config/marketplace for global brand logo updates across all visitors
@@ -586,26 +619,39 @@ export const SiteConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const cleanTagline = resolveWebsiteTagline(nextTagline);
       const now = new Date().toISOString();
 
-      await setDoc(
-        doc(db, 'settings', 'websiteSettings'),
-        {
-          siteName: resolvedName,
-          tagline: cleanTagline,
-          updatedAt: now,
-          updatedBy: adminEmail || 'admin',
-        },
-        { merge: true },
-      );
+      let savedAny = false;
+      try {
+        await setDoc(
+          doc(db, 'config', 'generalSettings'),
+          {
+            siteName: resolvedName,
+            tagline: cleanTagline || DEFAULT_WEBSITE_TAGLINE,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+        savedAny = true;
+      } catch (err) {
+        // Continue to attempt settings/websiteSettings below
+        console.warn('Could not save config/generalSettings:', err);
+      }
 
-      await setDoc(
-        doc(db, 'config', 'generalSettings'),
-        {
-          siteName: resolvedName,
-          tagline: cleanTagline || DEFAULT_WEBSITE_TAGLINE,
-          updatedAt: now,
-        },
-        { merge: true },
-      ).catch(() => {});
+      try {
+        await setDoc(
+          doc(db, 'settings', 'websiteSettings'),
+          {
+            siteName: resolvedName,
+            tagline: cleanTagline,
+            updatedAt: now,
+            updatedBy: adminEmail || 'admin',
+          },
+          { merge: true },
+        );
+        savedAny = true;
+      } catch (err) {
+        if (!savedAny) throw err;
+        console.warn('Saved branding to config/generalSettings; settings/websiteSettings requires updated Firestore rules:', err);
+      }
 
       applyResolvedBrandLocally(resolvedName, cleanTagline);
       return { siteName: resolvedName, tagline: cleanTagline };

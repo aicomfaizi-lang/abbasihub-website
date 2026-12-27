@@ -6,8 +6,11 @@ import {
   Headphones,
   Heart,
   LogOut,
+  MapPin,
+  Megaphone,
   Menu,
   Moon,
+  Play,
   Search,
   Settings,
   ShieldCheck,
@@ -31,6 +34,8 @@ import { getMainProductImage } from '../lib/productImages';
 import { BrandLogoMark } from './BrandLogoMark';
 import { ModeSwitcherToggle } from './ModeSwitcherToggle';
 import { LoginDropdown } from './LoginDropdown';
+import { ALL_COUNTRIES } from '../lib/nearbyBazaar';
+import { safeArray } from '../lib/safeArrays';
 
 interface HeaderProps {
   onHeightChange?: (height: number) => void;
@@ -72,6 +77,12 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
     toggleDarkMode,
     demoMode,
     showToast,
+    cityList,
+    selectedCountry,
+    setSelectedCountry,
+    selectedCity,
+    setSelectedCity,
+    setOnlyMyCity,
   } = useMarketplace();
   const { config, websiteName, websiteTagline, hasCustomTagline } = useSiteConfig();
   const headerRef = useRef<HTMLElement | null>(null);
@@ -119,8 +130,12 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
     };
   }, [mobileMenuOpen]);
 
+  const safeWishlist = useMemo(() => safeArray(wishlist), [wishlist]);
+  const safeCompareList = useMemo(() => safeArray(compareList), [compareList]);
+  const safeCityList = useMemo(() => safeArray<string>(cityList), [cityList]);
+
   const activeCategories = useMemo(
-    () => categories.filter((c) => c.active !== false),
+    () => safeArray(categories).filter((c) => c.active !== false),
     [categories],
   );
 
@@ -128,22 +143,22 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return { prods: [], cats: [], stores: [] };
     return {
-      prods: products
+      prods: safeArray(products)
         .filter(
           (p) =>
-            p.title.toLowerCase().includes(q) ||
-            p.brand.toLowerCase().includes(q) ||
-            p.categoryName.toLowerCase().includes(q),
+            (p.title || '').toLowerCase().includes(q) ||
+            (p.brand || '').toLowerCase().includes(q) ||
+            (p.categoryName || '').toLowerCase().includes(q),
         )
         .slice(0, 5),
       cats: activeCategories
         .filter(
           (c) =>
-            c.name.toLowerCase().includes(q) ||
+            (c.name || '').toLowerCase().includes(q) ||
             translateCat(c.id, c.name).toLowerCase().includes(q),
         )
         .slice(0, 3),
-      stores: sellers.filter((s) => s.storeName.toLowerCase().includes(q)).slice(0, 2),
+      stores: safeArray(sellers).filter((s) => (s.storeName || '').toLowerCase().includes(q)).slice(0, 2),
     };
   }, [activeCategories, products, searchQuery, sellers, translateCat]);
 
@@ -377,7 +392,7 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                   onClick={() => { setShowAccountMenu(false); navigate('wishlist'); }}
                   className="w-full px-4 py-2 text-sm text-start text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  {t.wishlist} ({wishlist.length})
+                  {t.wishlist} ({safeWishlist.length})
                 </button>
                 <button
                   onClick={() => { setShowAccountMenu(false); navigate('settings'); }}
@@ -432,11 +447,11 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
             <Heart className="w-5 h-5 text-slate-700" />
             <div className="hidden xl:block text-start leading-tight">
               <div className="text-[11px] text-slate-500">{t.wishlist}</div>
-              <div className="text-xs font-semibold text-slate-900 tabular-nums">({wishlist.length})</div>
+              <div className="text-xs font-semibold text-slate-900 tabular-nums">({safeWishlist.length})</div>
             </div>
-            {wishlist.length > 0 && (
+            {safeWishlist.length > 0 && (
               <span className="xl:hidden absolute top-1 end-1 w-4 h-4 rounded-full bg-[#0B5ED7] text-white text-[10px] font-bold flex items-center justify-center">
-                {wishlist.length}
+                {safeWishlist.length}
               </span>
             )}
           </button>
@@ -449,7 +464,7 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
             <GitCompareArrows className="w-5 h-5 text-slate-700" />
             <div className="hidden xl:block text-start leading-tight">
               <div className="text-[11px] text-slate-500">{t.compare}</div>
-              <div className="text-xs font-semibold text-slate-900 tabular-nums">({compareList.length})</div>
+              <div className="text-xs font-semibold text-slate-900 tabular-nums">({safeCompareList.length})</div>
             </div>
           </button>
 
@@ -479,7 +494,7 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
               aria-label={t.allCategories}
               value={searchCategory}
               onChange={(e) => setSearchCategory(e.target.value)}
-              className="hidden md:block h-full px-3 bg-slate-50 text-xs font-medium text-slate-700 border-e border-slate-200 outline-none cursor-pointer max-w-[160px]"
+              className="hidden lg:block h-full px-3 bg-slate-50 text-xs font-medium text-slate-700 border-e border-slate-200 outline-none cursor-pointer max-w-[140px]"
             >
               <option value="all">{t.allCategories}</option>
               {activeCategories.map((cat) => (
@@ -488,6 +503,39 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                 </option>
               ))}
             </select>
+            <div className="hidden sm:flex items-center h-full bg-blue-50/60 border-e border-slate-200 px-2 gap-1.5 shrink-0">
+              <MapPin className="w-3.5 h-3.5 text-[#0B5ED7] shrink-0" />
+              <select
+                aria-label="Country filter"
+                value={selectedCountry}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSelectedCountry(next);
+                  if (!next) {
+                    setSelectedCity('');
+                    setOnlyMyCity(false);
+                  }
+                }}
+                className="h-full bg-transparent text-xs font-bold text-[#0B1F3A] outline-none cursor-pointer max-w-[115px]"
+              >
+                <option value="">All Locations</option>
+                {ALL_COUNTRIES.map((countryName) => (
+                  <option key={countryName} value={countryName}>
+                    {countryName}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                list="header-buyer-cities"
+                aria-label="City filter"
+                value={selectedCity}
+                onChange={(e) => setSelectedCity(e.target.value)}
+                placeholder="City"
+                maxLength={60}
+                className="w-[74px] lg:w-[88px] h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold text-[#0B1F3A] placeholder:text-slate-400 outline-none focus:border-[#0B5ED7]"
+              />
+            </div>
             <input
               type="text"
               value={searchQuery}
@@ -508,6 +556,46 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
               <Search className="w-4 h-4" />
             </button>
           </div>
+          <div className="flex sm:hidden items-center gap-1.5 mt-1.5">
+            <div className="flex items-center flex-1 min-w-0 h-8 rounded-lg border border-slate-200 bg-blue-50/60 px-2">
+              <MapPin className="w-3.5 h-3.5 text-[#0B5ED7] shrink-0 me-1" />
+              <select
+                aria-label="Country filter mobile"
+                value={selectedCountry}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSelectedCountry(next);
+                  if (!next) {
+                    setSelectedCity('');
+                    setOnlyMyCity(false);
+                  }
+                }}
+                className="flex-1 min-w-0 h-full bg-transparent text-xs font-semibold text-[#0B1F3A] outline-none cursor-pointer"
+              >
+                <option value="">All Locations</option>
+                {ALL_COUNTRIES.map((countryName) => (
+                  <option key={countryName} value={countryName}>
+                    {countryName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <input
+              type="text"
+              list="header-buyer-cities"
+              aria-label="City filter mobile"
+              value={selectedCity}
+              onChange={(e) => setSelectedCity(e.target.value)}
+              placeholder="City (optional)"
+              maxLength={60}
+              className="w-32 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-[#0B1F3A] placeholder:text-slate-400 outline-none focus:border-[#0B5ED7]"
+            />
+          </div>
+          <datalist id="header-buyer-cities">
+            {safeCityList.map((cityName) => (
+              <option key={cityName} value={cityName} />
+            ))}
+          </datalist>
 
           {/* Live Search Suggestions */}
           {showSuggestions && searchQuery.trim().length > 0 && (
@@ -605,6 +693,22 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
             >
               <Menu className="w-4 h-4" />
               {t.allCategories}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('videos')}
+              className="h-8 px-4 rounded-lg bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_2px_10px_rgba(192,38,211,0.35)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-white text-white" />
+              Videos
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('buyer-requests')}
+              className="h-8 px-3.5 rounded-lg bg-[#0B1F3A] hover:bg-[#0B5ED7] text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Megaphone className="w-3.5 h-3.5" />
+              I Want This
             </button>
             <button onClick={() => navigate('category', { categoryId: 'deals' })} className="hover:text-[#0B5ED7] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
               {t.todaysDeals}
@@ -758,9 +862,13 @@ export const Header: React.FC<HeaderProps> = ({ onHeightChange }) => {
                       My Shopping
                     </div>
                     <button onClick={() => { setMobileMenuOpen(false); navigate('home'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.home}</button>
+                    <button onClick={() => { setMobileMenuOpen(false); navigate('buyer-requests'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-bold text-[#0B5ED7] bg-blue-50/70 hover:bg-blue-50 flex items-center gap-2 cursor-pointer">
+                      <Megaphone className="w-4 h-4 shrink-0" />
+                      I Want This
+                    </button>
                     <button onClick={() => { setMobileMenuOpen(false); navigate('category', { categoryId: 'deals' }); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.todaysDeals}</button>
                     <button onClick={() => { setMobileMenuOpen(false); navigate('category', { categoryId: 'bestsellers' }); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.bestSellers}</button>
-                    <button onClick={() => { setMobileMenuOpen(false); navigate('wishlist'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.wishlist} ({wishlist.length})</button>
+                    <button onClick={() => { setMobileMenuOpen(false); navigate('wishlist'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">{t.wishlist} ({safeWishlist.length})</button>
                     <button onClick={() => { setMobileMenuOpen(false); navigate('track-order'); }} className="w-full text-start px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">My Orders</button>
                   </div>
 

@@ -2,8 +2,10 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   doc,
+  enableNetwork,
   Firestore,
   getDoc,
+  getDocFromServer,
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
@@ -27,9 +29,9 @@ const app = initializeApp(firebaseConfig);
 function createFirestoreInstance(): Firestore {
   try {
     return initializeFirestore(app, {
-      // Force HTTP long-polling to avoid WebChannel streaming drops (`code=unavailable`)
-      // inside sandboxed iframes, mobile carrier proxies, and restricted networks.
-      experimentalForceLongPolling: true,
+      // Auto-detect long-polling so healthy networks use WebChannel/fetch streams
+      // while restricted iframes and proxies fall back cleanly without forced disconnects.
+      experimentalAutoDetectLongPolling: true,
       ignoreUndefinedProperties: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
@@ -38,7 +40,7 @@ function createFirestoreInstance(): Firestore {
   } catch {
     try {
       return initializeFirestore(app, {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         ignoreUndefinedProperties: true,
         localCache: memoryLocalCache(),
       });
@@ -52,6 +54,13 @@ export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
+
+// Automatically re-enable Firestore network sync whenever the browser comes back online
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void enableNetwork(db).catch(() => {});
+  });
+}
 
 export const ADMIN_EMAILS = ['faiziabbas51214@gmail.com'] as const;
 export const ADMIN_EMAIL = ADMIN_EMAILS[0];
@@ -119,7 +128,8 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return false;
   }
   try {
-    await getDoc(doc(db, 'config', 'marketplace'));
+    await enableNetwork(db).catch(() => {});
+    await getDocFromServer(doc(db, 'config', 'marketplace'));
     return true;
   } catch (error) {
     const code =
@@ -133,6 +143,12 @@ export async function testFirestoreConnection(): Promise<boolean> {
           error.message.includes('unavailable') ||
           error.message.includes('Could not reach Cloud Firestore')))
     ) {
+      // Fallback gracefully to cached document without failing startup
+      try {
+        await getDoc(doc(db, 'config', 'marketplace'));
+      } catch {
+        // Offline cache miss is safe to ignore
+      }
       return false;
     }
     return true;

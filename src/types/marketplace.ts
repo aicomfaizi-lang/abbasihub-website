@@ -17,6 +17,8 @@ export type AppView =
   | 'seller-dashboard'
   | 'admin-dashboard'
   | 'account'
+  | 'videos'
+  | 'buyer-requests'
   | 'wishlist'
   | 'compare'
   | 'track-order'
@@ -34,6 +36,7 @@ export type BuyerAccountSection =
   | 'addresses'
   | 'payment-methods'
   | 'wishlist'
+  | 'my-requests'
   | 'messages'
   | 'notifications';
 
@@ -56,6 +59,8 @@ export type SellerNavTab =
   | 'campaigns'
   | 'coupons'
   | 'messages'
+  | 'buyer-requests'
+  | 'group-deals'
   | 'reviews'
   | 'feedback'
   | 'verification'
@@ -118,6 +123,7 @@ export interface SellerStore {
   tagline: string;
   description: string;
   city: string;
+  area?: string;
   province?: string;
   country: string;
   logoColor: string;
@@ -125,6 +131,10 @@ export interface SellerStore {
   logo?: string;
   banner?: string;
   whatsappNumber?: string;
+  showWhatsappToBuyers?: boolean;
+  badgeLevel?: SellerBadgeLevel;
+  badgeOverrideLevel?: SellerBadgeLevel | null;
+  badgeStats?: SellerBadgeMetrics;
   status: 'pending' | 'approved' | 'rejected' | 'suspended';
   isBlocked?: boolean;
   rating: number;
@@ -137,6 +147,36 @@ export interface SellerStore {
   isSample?: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export type SellerBadgeLevel = 1 | 2 | 3 | 4;
+
+export interface SellerBadgeMetrics {
+  completedOrders: number;
+  cancelledOrders: number;
+  totalOrders: number;
+  avgRating: number;
+  reviewCount: number;
+  cancelRate: number;
+  updatedAt: string;
+}
+
+export interface SellerBadgeLevelConfig {
+  level: SellerBadgeLevel;
+  name: string;
+  color: string;
+  minCompletedOrders: number;
+  minRating: number;
+  maxCancelRate: number;
+  benefitLabel: string;
+}
+
+export interface SellerBadgeConfig {
+  levels: SellerBadgeLevelConfig[];
+  whatsappStartLevel: SellerBadgeLevel;
+  chatStartLevel: SellerBadgeLevel;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface SellerVerification {
@@ -169,6 +209,8 @@ export interface ProductSpec {
 
 export type FulfillmentMode = 'FBM' | 'FBA';
 
+export type ProductVideoPlatform = 'youtube' | 'tiktok' | 'facebook' | 'instagram';
+
 export interface Product {
   id: string;
   sellerId: string;
@@ -194,6 +236,15 @@ export interface Product {
   imageUrl?: string;
   images?: string[];
   visualKey?: string;
+  videoLink?: string;
+  videoPlatform?: ProductVideoPlatform | '';
+  uploadedVideoUrl?: string;
+  videoLinkedProductId?: string;
+  yehiChahiyeTaps?: number;
+  groupDealEnabled?: boolean;
+  groupDealPrice?: number;
+  groupDealRequiredPeople?: number;
+  groupDealDurationDays?: number;
   description: string;
   specifications?: ProductSpec[];
   variants?: string[];
@@ -669,6 +720,9 @@ export type AdminMenuId =
   | 'dashboard'
   | 'seller-requests'
   | 'sellers'
+  | 'seller-badges'
+  | 'buyer-requests'
+  | 'group-deals'
   | 'customers'
   | 'products'
   | 'moderation'
@@ -758,6 +812,12 @@ export interface AppNotification {
     | 'order'
     | 'seller_registration'
     | 'product_moderation'
+    | 'buyer_request_new'
+    | 'buyer_request_offer'
+    | 'buyer_request_accepted'
+    | 'group_deal_succeeded'
+    | 'group_deal_failed'
+    | 'group_deal_cancelled'
     | 'payout'
     | 'refund'
     | 'complaint'
@@ -862,6 +922,8 @@ export interface GeneralSettingsConfig {
   featuredSellerIds?: string[];
   categoryCommissionRates?: Record<string, number>;
   fbaEnabled?: boolean;
+  cloudinaryCloudName?: string;
+  cloudinaryUploadPreset?: string;
   updatedAt: string;
 }
 
@@ -1024,4 +1086,94 @@ export interface ImageHostSettings {
   cloudinaryUploadPreset: string;
   updatedAt?: string;
 }
+
+export type BuyerRequestStatus = 'open' | 'offer_received' | 'closed' | 'expired';
+export type RequestOfferStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface BuyerRequest {
+  id: string;
+  buyerId: string;
+  buyerName: string;
+  title: string;
+  categoryId: string;
+  categoryName: string;
+  budget: number;
+  city: string;
+  details: string;
+  photoUrl?: string;
+  status: BuyerRequestStatus;
+  offersCount: number;
+  acceptedOfferId?: string;
+  createdAt: string;
+  expiresAt: string;
+  updatedAt?: string;
+}
+
+export interface RequestOffer {
+  id: string;
+  requestId: string;
+  buyerId: string;
+  sellerId: string;
+  sellerOwnerId: string;
+  sellerName: string;
+  sellerRating: number;
+  sellerReviewCount: number;
+  sellerBadgeLevel?: SellerBadgeLevel;
+  price: number;
+  message: string;
+  productId?: string;
+  productTitle?: string;
+  status: RequestOfferStatus;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface BuyerRequestSettings {
+  expiryDays: number;
+  maxRequestsPerDay: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type GroupDealStatus = 'active' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface GroupDeal {
+  id: string;
+  productId: string;
+  productTitle: string;
+  productImage?: string;
+  sellerId: string;
+  sellerOwnerId: string;
+  sellerName: string;
+  normalPrice: number;
+  groupPrice: number;
+  requiredPeople: number;
+  durationDays: number;
+  joinedCount: number;
+  status: GroupDealStatus;
+  createdAt: string;
+  endsAt: string;
+  succeededAt?: string;
+  orderValidUntil?: string;
+  updatedAt?: string;
+}
+
+export interface GroupDealMember {
+  id: string;
+  dealId: string;
+  productId: string;
+  buyerId: string;
+  buyerName: string;
+  joinedAt: string;
+}
+
+export interface GroupDealSettings {
+  enabled: boolean;
+  defaultRequiredPeople: number;
+  defaultDurationDays: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+
 

@@ -20,8 +20,10 @@ import {
   FooterLinkConfig,
   FooterPaymentLogosConfig,
   FooterSettingsConfig,
+  normalizeFooterSettings,
   saveFooterSettingsToFirestore,
 } from '../../lib/footerSettings';
+import { safeArray } from '../../lib/safeArrays';
 import { hasRichHtmlMarkup, stripHtmlToPlainText } from '../../lib/richTextHtml';
 import { buildWhatsAppSupportUrl } from '../../lib/supportContact';
 import { FooterRichTextEditor } from '../../components/admin/FooterRichTextEditor';
@@ -101,12 +103,12 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
 }) => {
   const { websiteName, footerSettings, setFooterSettingsLocal } = useSiteConfig();
   const [sectionTab, setSectionTab] = useState<'content' | 'style-editor'>('content');
-  const [draft, setDraft] = useState<FooterSettingsConfig>(footerSettings);
+  const [draft, setDraft] = useState<FooterSettingsConfig>(() => normalizeFooterSettings(footerSettings));
   const [saving, setSaving] = useState(false);
 
   // Sync draft when remote footerSettings updates
   useEffect(() => {
-    setDraft(footerSettings);
+    setDraft(normalizeFooterSettings(footerSettings));
   }, [footerSettings]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -149,7 +151,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
   ) => {
     setDraft((prev) => ({
       ...prev,
-      [column]: prev[column].map((item, i) => (i === index ? { ...item, ...patch } : item)),
+      [column]: safeArray(prev[column]).map((item, i) => (i === index ? { ...item, ...patch } : item)),
     }));
   };
 
@@ -157,7 +159,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
     setDraft((prev) => ({
       ...prev,
       [column]: [
-        ...prev[column],
+        ...safeArray(prev[column]),
         {
           id: `${column}-${Date.now()}`,
           label: 'New Link',
@@ -170,7 +172,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
   const removeLinkRow = (column: LinkColumnKey, index: number) => {
     setDraft((prev) => ({
       ...prev,
-      [column]: prev[column].filter((_, i) => i !== index),
+      [column]: safeArray(prev[column]).filter((_, i) => i !== index),
     }));
   };
 
@@ -704,7 +706,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
 
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
               {LINK_COLUMN_META.map((col) => {
-                const links = draft[col.key];
+                const links = safeArray(draft[col.key]);
                 return (
                   <div
                     key={col.key}
@@ -729,14 +731,14 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
                     <div className="space-y-2">
                       {links.length === 0 ? (
                         <div className="text-[11px] text-slate-400 py-2 text-center">
-                          No links in this column.
+                          No items yet
                         </div>
                       ) : (
                         links.map((link, idx) => (
-                          <div key={link.id} className="grid grid-cols-12 gap-2 items-center">
+                          <div key={link.id || `${col.key}-${idx}`} className="grid grid-cols-12 gap-2 items-center">
                             <input
                               type="text"
-                              value={link.label}
+                              value={link.label || ''}
                               onChange={(e) => updateLinkRow(col.key, idx, { label: e.target.value })}
                               placeholder="Link Text"
                               aria-label={`${col.title} link ${idx + 1} text`}
@@ -744,7 +746,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
                             />
                             <input
                               type="text"
-                              value={link.href}
+                              value={link.href || ''}
                               onChange={(e) => updateLinkRow(col.key, idx, { href: e.target.value })}
                               placeholder="/support or https://..."
                               aria-label={`${col.title} link ${idx + 1} URL`}
@@ -753,7 +755,7 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => removeLinkRow(col.key, idx)}
-                              aria-label={`Remove ${link.label}`}
+                              aria-label={`Remove ${link.label || 'link'}`}
                               className="col-span-1 h-8 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -775,7 +777,8 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
               {PAYMENT_LOGO_ITEMS.map((item) => {
-                const enabled = draft.paymentLogos[item.key];
+                const logos = draft.paymentLogos || DEFAULT_FOOTER_SETTINGS.paymentLogos;
+                const enabled = Boolean(logos[item.key]);
                 return (
                   <div
                     key={item.key}
@@ -791,7 +794,10 @@ export const FooterSettingsPanel: React.FC<FooterSettingsPanelProps> = ({
                       onChange={(next) =>
                         setDraft((p) => ({
                           ...p,
-                          paymentLogos: { ...p.paymentLogos, [item.key]: next },
+                          paymentLogos: {
+                            ...(p.paymentLogos || DEFAULT_FOOTER_SETTINGS.paymentLogos),
+                            [item.key]: next,
+                          },
                         }))
                       }
                       label={`Show ${item.label} logo in footer`}

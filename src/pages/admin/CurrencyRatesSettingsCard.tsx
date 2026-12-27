@@ -16,10 +16,11 @@ interface Props {
 
 export const CurrencyRatesSettingsCard: React.FC<Props> = ({ onLog, showToast }) => {
   const { currencyRates, saveCurrencyRates, ap } = useMarketplace();
+  const safeRates = currencyRates && typeof currencyRates === 'object' ? currencyRates : DEFAULT_CURRENCY_RATES;
   const [draft, setDraft] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     for (const code of EDITABLE_CURRENCY_CODES) {
-      init[code] = String(currencyRates[code] ?? DEFAULT_CURRENCY_RATES[code] ?? 1);
+      init[code] = String(safeRates[code] ?? DEFAULT_CURRENCY_RATES[code] ?? 1);
     }
     return init;
   });
@@ -28,14 +29,14 @@ export const CurrencyRatesSettingsCard: React.FC<Props> = ({ onLog, showToast })
   useEffect(() => {
     const next: Record<string, string> = {};
     for (const code of EDITABLE_CURRENCY_CODES) {
-      next[code] = String(currencyRates[code] ?? DEFAULT_CURRENCY_RATES[code] ?? 1);
+      next[code] = String(safeRates[code] ?? DEFAULT_CURRENCY_RATES[code] ?? 1);
     }
     setDraft(next);
-  }, [currencyRates]);
+  }, [safeRates]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericRates: Record<string, number> = { ...currencyRates, PKR: 1 };
+    const numericRates: Record<string, number> = { ...safeRates, PKR: 1 };
     for (const code of EDITABLE_CURRENCY_CODES) {
       const val = Number(draft[code]);
       if (!Number.isFinite(val) || val <= 0) {

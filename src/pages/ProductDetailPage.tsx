@@ -8,7 +8,10 @@ import {
   Heart,
   Lock,
   MapPin,
+  MessageCircle,
+  MessageSquare,
   Package,
+  Play,
   RotateCcw,
   ShieldCheck,
   ShoppingCart,
@@ -23,12 +26,20 @@ import { getEffectiveOrderStatus } from '../lib/orderTracking';
 import { MarketplaceOrder, ProductReview, SellerOrder } from '../types/marketplace';
 import { AmazonProductGallery } from '../components/AmazonProductGallery';
 import { getProductImages } from '../lib/productImages';
+import { hasProductVideo } from '../lib/productVideos';
+import { ProductVideoModal } from '../components/ProductVideoModal';
 import { ProductCard } from '../components/ProductCard';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { SellerBadgePill } from '../components/SellerBadgePill';
+import { SellerChatBox } from '../components/SellerChatBox';
+import { GroupDealBox } from '../components/GroupDealBox';
+import { buildSellerWhatsAppUrl } from '../lib/sellerBadges';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import { isDemoProductRecord } from '../data/demoCatalog';
 import { mergeCatalogReviews } from '../lib/demoModeHelpers';
 import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
 import { COUNTRIES } from '../data/localization';
+import { safeArray } from '../lib/safeArrays';
 
 function extractBulletPoints(description: string): string[] {
   const clean = (description || '').trim();
@@ -65,13 +76,28 @@ export const ProductDetailPage: React.FC = () => {
     t,
     translateCat,
     fbaEnabled,
+    getSellerBadgeInfo,
+    recalculateSellerBadge,
   } = useMarketplace();
+  const { websiteName } = useSiteConfig();
 
-  const product = products.find((p) => p.id === selectedProductId) || products[0];
-  const seller = sellers.find((s) => s.sellerId === product?.sellerId);
+  const safeProducts = safeArray(products);
+  const safeSellers = safeArray(sellers);
+  const product = safeProducts.find((p) => p.id === selectedProductId) || safeProducts[0];
+  const seller = safeSellers.find((s) => s.sellerId === product?.sellerId);
   const isVerifiedSeller = seller?.status === 'approved' && !seller?.isBlocked;
+  const sellerBadge = getSellerBadgeInfo(product?.sellerId, seller);
+  const whatsappUrl =
+    product && sellerBadge.canShowWhatsApp
+      ? buildSellerWhatsAppUrl({
+          phone: seller?.whatsappNumber,
+          productTitle: product.title,
+          formattedPrice: formatPrice(product.price, currency),
+          websiteName,
+        })
+      : '';
   const fulfillmentBadge = getFulfillmentBadgeMeta(product?.fulfillmentMode, fbaEnabled);
-  const related = products
+  const related = safeProducts
     .filter((p) => p.id !== product?.id && p.categoryId === product?.categoryId)
     .slice(0, 4);
 
@@ -94,12 +120,15 @@ export const ProductDetailPage: React.FC = () => {
   const [reviewComment, setReviewComment] = useState<string>('');
   const [submittingReview, setSubmittingReview] = useState(false);
   const [showReturnTerms, setShowReturnTerms] = useState(false);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
 
   // Live subscription to Firestore reviews for this product
   useEffect(() => {
-    setSelectedVariant(product?.variants?.[0] || '');
+    setSelectedVariant(safeArray<string>(product?.variants)[0] || '');
     setQuantity(1);
     setLiveReviewsState([]);
+    setVideoModalOpen(false);
     if (!product?.id) return;
 
     const unsub = onSnapshot(
@@ -150,20 +179,20 @@ export const ProductDetailPage: React.FC = () => {
 
   const deliveredOrdersForProduct = useMemo(() => {
     if (!product) return [];
-    return buyerOrders.filter((o) => {
-      const hasProduct = o.items?.some((item) => item.productId === product.id);
+    return safeArray(buyerOrders).filter((o) => {
+      const hasProduct = safeArray(o.items).some((item) => item.productId === product.id);
       if (!hasProduct) return false;
-      const relatedSOs = buyerSellerOrders.filter((so) => so.orderId === o.id);
+      const relatedSOs = safeArray(buyerSellerOrders).filter((so) => so.orderId === o.id);
       return getEffectiveOrderStatus(o, relatedSOs) === 'delivered';
     });
   }, [buyerOrders, buyerSellerOrders, product]);
 
   const hasInProgressOrderForProduct = useMemo(() => {
     if (!product) return false;
-    return buyerOrders.some((o) => {
-      const hasProduct = o.items?.some((item) => item.productId === product.id);
+    return safeArray(buyerOrders).some((o) => {
+      const hasProduct = safeArray(o.items).some((item) => item.productId === product.id);
       if (!hasProduct) return false;
-      const relatedSOs = buyerSellerOrders.filter((so) => so.orderId === o.id);
+      const relatedSOs = safeArray(buyerSellerOrders).filter((so) => so.orderId === o.id);
       const eff = getEffectiveOrderStatus(o, relatedSOs);
       return eff !== 'delivered' && eff !== 'cancelled' && eff !== 'refunded';
     });
@@ -217,9 +246,11 @@ export const ProductDetailPage: React.FC = () => {
     activeCountryName ||
     'Select location';
 
+  const productSpecs = safeArray(product.specifications);
+  const productVariants = safeArray<string>(product.variants);
   const highlightItems =
-    product.specifications && product.specifications.length >= 4
-      ? product.specifications.slice(0, 4).map((spec, idx) => ({
+    productSpecs.length >= 4
+      ? productSpecs.slice(0, 4).map((spec, idx) => ({
           icon: [Package, ShieldCheck, Truck, RotateCcw][idx % 4],
           title: spec.label,
           subtitle: spec.value,
@@ -292,6 +323,7 @@ export const ProductDetailPage: React.FC = () => {
         createdAt: new Date().toISOString(),
       };
       await setDoc(doc(db, 'reviews', id), rev);
+      void recalculateSellerBadge(product.sellerId);
       setReviewComment('');
       setReviewRating(5);
       showToast('Thank you! Your verified review has been published.', 'success');
@@ -336,13 +368,25 @@ export const ProductDetailPage: React.FC = () => {
         {/* Main 3-Column Amazon Layout: LEFT = Gallery, MIDDLE = Product Details, RIGHT = Buy Box */}
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(360px,430px)_1fr_300px] xl:grid-cols-[460px_1fr_310px] gap-6 items-start">
           {/* LEFT COLUMN: Gallery */}
-          <div className="lg:sticky lg:top-20">
+          <div className="lg:sticky lg:top-20 space-y-3">
             <AmazonProductGallery
               images={getProductImages(product)}
               title={product.title}
               visualKey={product.visualKey}
               discountPct={disc}
             />
+            {hasProductVideo(product) && (
+              <button
+                type="button"
+                onClick={() => setVideoModalOpen(true)}
+                className="w-full h-11 rounded-xl bg-[#0B1F3A] hover:bg-[#0B5ED7] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+              >
+                <span className="w-6 h-6 rounded-full bg-white/15 flex items-center justify-center">
+                  <Play className="w-3.5 h-3.5 fill-white text-white ml-0.5" />
+                </span>
+                Watch Video
+              </button>
+            )}
           </div>
 
           {/* MIDDLE COLUMN: Product Details */}
@@ -359,6 +403,7 @@ export const ProductDetailPage: React.FC = () => {
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
                 {isVerifiedSeller && <VerifiedBadge size="sm" />}
+                <SellerBadgePill level={sellerBadge.level} config={sellerBadge.levelConfig} size="sm" />
               </div>
 
               <h1 className="font-display font-bold text-xl sm:text-2xl text-slate-900 leading-snug">
@@ -439,13 +484,13 @@ export const ProductDetailPage: React.FC = () => {
             </div>
 
             {/* Colour / Variant Boxes Selector (dynamic when variants exist) */}
-            {product.variants && product.variants.length > 0 && (
+            {productVariants.length > 0 && (
               <div className="pt-1 space-y-2">
                 <div className="text-xs text-slate-700">
                   Option: <strong className="text-slate-900">{selectedVariant}</strong>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {product.variants.map((v) => (
+                  {productVariants.map((v) => (
                     <button
                       key={v}
                       type="button"
@@ -585,6 +630,8 @@ export const ProductDetailPage: React.FC = () => {
               </button>
             </div>
 
+            <GroupDealBox product={product} selectedVariant={selectedVariant} />
+
             {/* Fulfillment Meta Table (Ships from, Sold by, Returns, Secure transaction) */}
             <div className="grid grid-cols-[84px_1fr] gap-y-2 text-xs pt-3 border-t border-slate-100">
               <span className="text-slate-500">Ships from</span>
@@ -593,15 +640,16 @@ export const ProductDetailPage: React.FC = () => {
               </span>
 
               <span className="text-slate-500">Sold by</span>
-              <div className="flex items-center gap-1 min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                 <button
                   type="button"
                   onClick={() => navigate('seller-store', { sellerId: product.sellerId })}
                   className="text-[#007185] hover:text-[#0B5ED7] hover:underline font-medium truncate cursor-pointer"
                 >
-                  {product.sellerName || 'ABBASIHUB Store'}
+                  {product.sellerName || `${websiteName} Store`}
                 </button>
                 {isVerifiedSeller && <VerifiedBadge size="sm" />}
+                <SellerBadgePill level={sellerBadge.level} config={sellerBadge.levelConfig} size="xs" />
               </div>
 
               <span className="text-slate-500">Returns</span>
@@ -621,6 +669,59 @@ export const ProductDetailPage: React.FC = () => {
                 Secure transaction
               </span>
             </div>
+
+            {/* Badge-gated Seller Contact Actions: Website Chat (Level 2+) & WhatsApp (Level 3+ & toggle ON) */}
+            {(sellerBadge.canChat || Boolean(whatsappUrl)) && (
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                {sellerBadge.canChat && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!firebaseUser) {
+                        setPostLoginRedirect('product');
+                        showToast('Please sign in first to chat with this seller.', 'info');
+                        navigate('login', { authRole: 'buyer' });
+                        return;
+                      }
+                      setChatOpen((v) => !v);
+                    }}
+                    className="w-full h-9 rounded-lg border border-[#0B5ED7] text-[#0B5ED7] bg-blue-50/50 hover:bg-blue-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    {chatOpen ? 'Close Seller Chat' : 'Chat with Seller'}
+                  </button>
+                )}
+
+                {whatsappUrl && (
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full h-9 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    Chat on WhatsApp
+                  </a>
+                )}
+              </div>
+            )}
+
+            {chatOpen && firebaseUser && seller && (
+              <div className="pt-2">
+                <SellerChatBox
+                  chatId={`${seller.sellerId}_${firebaseUser.uid}`}
+                  currentUserId={firebaseUser.uid}
+                  currentUserName={userProfile?.displayName || firebaseUser.displayName || firebaseUser.email || 'Buyer'}
+                  buyerId={firebaseUser.uid}
+                  buyerName={userProfile?.displayName || firebaseUser.displayName || firebaseUser.email || 'Buyer'}
+                  sellerId={seller.sellerId}
+                  sellerOwnerId={seller.ownerId}
+                  sellerName={seller.storeName}
+                  title={`Chat with ${seller.storeName}`}
+                  onClose={() => setChatOpen(false)}
+                />
+              </div>
+            )}
 
             {showReturnTerms && (
               <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[11px] text-slate-600 space-y-1">
@@ -685,9 +786,9 @@ export const ProductDetailPage: React.FC = () => {
 
           <div className="bg-white/95 rounded-2xl border border-slate-200/80 p-6 shadow-xs">
             <h2 className="font-display font-bold text-lg text-slate-900 mb-3">Specifications</h2>
-            {product.specifications && product.specifications.length > 0 ? (
+            {productSpecs.length > 0 ? (
               <div className="divide-y divide-slate-100">
-                {product.specifications.map((spec) => (
+                {productSpecs.map((spec) => (
                   <div key={spec.label} className="py-2 flex items-center justify-between gap-4 text-sm">
                     <span className="text-slate-500">{spec.label}</span>
                     <span className="font-semibold text-slate-900 text-right">{spec.value}</span>
@@ -873,6 +974,12 @@ export const ProductDetailPage: React.FC = () => {
           </section>
         )}
       </div>
+
+      <ProductVideoModal
+        product={product}
+        isOpen={videoModalOpen}
+        onClose={() => setVideoModalOpen(false)}
+      />
     </div>
   );
 };

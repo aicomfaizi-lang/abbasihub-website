@@ -56,6 +56,7 @@ import {
 import { COUNTRIES } from '../data/localization';
 import { InternationalLocationFields } from '../components/InternationalLocationFields';
 import { SellerRequest, SellerStore, UserProfile } from '../types/marketplace';
+import { safeArray } from '../lib/safeArrays';
 
 type AuthTab = 'signup' | 'signin';
 
@@ -197,7 +198,8 @@ export const SellerOnboardingPage: React.FC = () => {
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [storeName, setStoreName] = useState('');
   const [storeSlug, setStoreSlug] = useState('');
-  const [storeCategory, setStoreCategory] = useState(categories[0]?.name || 'Electronics');
+  const safeCategories = safeArray(categories);
+  const [storeCategory, setStoreCategory] = useState(safeCategories[0]?.name || 'Electronics');
   const [country, setCountry] = useState(defaultCountryName);
   const [province, setProvince] = useState(() => getProvincesForCountry(defaultCountryName)[0]?.name || '');
   const [city, setCity] = useState(() => getProvincesForCountry(defaultCountryName)[0]?.cities[0] || '');
@@ -963,7 +965,7 @@ export const SellerOnboardingPage: React.FC = () => {
                   setSubmittedSuccess(false);
                   setStoreName('');
                   setStoreSlug('');
-                  setStoreCategory(categories[0]?.name || 'Electronics');
+                  setStoreCategory(safeCategories[0]?.name || 'Electronics');
                   setCountry(defaultCountryName);
                   setProvince(getProvincesForCountry(defaultCountryName)[0]?.name || '');
                   setCity(getProvincesForCountry(defaultCountryName)[0]?.cities[0] || '');
@@ -1124,7 +1126,7 @@ export const SellerOnboardingPage: React.FC = () => {
                 onChange={(e) => setStoreCategory(e.target.value)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm bg-white outline-none focus:border-[#0B5ED7]"
               >
-                {categories.map((c) => (
+                {safeCategories.map((c) => (
                   <option key={c.id} value={c.name}>
                     {c.name}
                   </option>

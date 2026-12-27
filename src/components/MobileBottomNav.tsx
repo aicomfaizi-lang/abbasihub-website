@@ -1,10 +1,10 @@
 import React from 'react';
 import {
   Grid2X2,
-  Heart,
   Home,
   LayoutDashboard,
   Package,
+  Play,
   PlusCircle,
   ShoppingBag,
   ShoppingCart,
@@ -51,6 +51,7 @@ interface BottomNavItemConfig {
   active: boolean;
   badge?: number;
   badgeTone?: 'blue' | 'red';
+  raised?: boolean;
 }
 
 const BottomNavBarShell: React.FC<{
@@ -66,6 +67,37 @@ const BottomNavBarShell: React.FC<{
         const Icon = item.icon;
         const badgeValue = item.badge && item.badge > 0 ? item.badge : 0;
         const badgeBg = item.badgeTone === 'blue' ? 'bg-[#0B5ED7]' : 'bg-red-600';
+        if (item.raised) {
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-label={item.ariaLabel}
+              aria-current={item.active ? 'page' : undefined}
+              onClick={item.onClick}
+              className="relative flex flex-col items-center justify-end min-w-0 w-full h-full pb-1.5 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-400/50 rounded-lg group"
+            >
+              <span
+                className={`absolute -top-[18px] left-1/2 -translate-x-1/2 w-[52px] h-[52px] rounded-full border-[3px] border-white bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 flex items-center justify-center transition-all duration-200 ${
+                  item.active
+                    ? 'shadow-[0_0_24px_rgba(236,72,153,0.8),0_0_38px_rgba(147,51,234,0.65)] ring-2 ring-pink-300/70 scale-[1.03]'
+                    : 'shadow-[0_6px_16px_rgba(192,38,211,0.4)] group-hover:brightness-110'
+                }`}
+              >
+                <Icon className="w-5 h-5 text-white fill-white ml-0.5 shrink-0" />
+              </span>
+              <span
+                className={`text-[10px] sm:text-[11px] leading-none truncate max-w-full ${
+                  item.active
+                    ? 'text-fuchsia-600 dark:text-pink-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400 group-hover:text-slate-800 dark:group-hover:text-slate-200 font-medium'
+                }`}
+              >
+                {item.label}
+              </span>
+            </button>
+          );
+        }
         return (
           <button
             key={item.id}
@@ -107,7 +139,7 @@ const BottomNavBarShell: React.FC<{
 );
 
 export const BuyerBottomNav: React.FC = () => {
-  const { view, navigate, cartCount, wishlist, unreadNotificationsCount } = useMarketplace();
+  const { view, navigate, cartCount, unreadNotificationsCount } = useMarketplace();
 
   const items: BottomNavItemConfig[] = [
     {
@@ -127,14 +159,13 @@ export const BuyerBottomNav: React.FC = () => {
       active: view === 'category',
     },
     {
-      id: 'wishlist',
-      label: 'Wishlist',
-      ariaLabel: 'Wishlist',
-      icon: Heart,
-      onClick: () => navigate('wishlist'),
-      active: view === 'wishlist',
-      badge: wishlist.length,
-      badgeTone: 'blue',
+      id: 'videos',
+      label: 'Videos',
+      ariaLabel: 'Videos',
+      icon: Play,
+      onClick: () => navigate('videos'),
+      active: view === 'videos',
+      raised: true,
     },
     {
       id: 'cart',

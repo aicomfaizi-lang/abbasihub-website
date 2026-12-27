@@ -18,6 +18,7 @@ import {
 import {
   Activity,
   ArrowRight,
+  Award,
   BarChart3,
   Bell,
   Boxes,
@@ -35,15 +36,20 @@ import {
   History,
   Image as ImageIcon,
   LayoutDashboard,
+  Link2,
+  Loader2,
   Lock,
   LogOut,
+  MapPin,
   Megaphone,
   Menu,
+  MessageCircle,
   MessageSquare,
   Minus,
   Moon,
   Package,
   Pencil,
+  Play,
   Plus,
   PlusCircle,
   Receipt,
@@ -60,7 +66,9 @@ import {
   ThumbsUp,
   Trash2,
   Truck,
+  Upload,
   Users,
+  Video,
   Wallet,
   X,
   XCircle,
@@ -74,6 +82,19 @@ import {
   getProductImages,
   validateProductImageList,
 } from '../lib/productImages';
+import {
+  checkVideoFileConstraints,
+  detectVideoPlatform,
+  isCloudinaryVideoEnabled,
+  uploadVideoToCloudinary,
+  validateProductVideoLink,
+  VIDEO_LINK_HELPER,
+  VIDEO_PLATFORM_LABELS,
+  VIDEO_UPLOAD_DISABLED_NOTE,
+  hasProductVideo,
+} from '../lib/productVideos';
+import { NO_LINKED_PRODUCT_VALUE } from '../lib/videoYehiChahiye';
+import { ALL_COUNTRIES, resolveSellerCountry } from '../lib/nearbyBazaar';
 import {
   callRequestSellerPayout,
   callSellerUpdateFulfillment,
@@ -107,10 +128,25 @@ import {
 } from '../types/marketplace';
 import { SellerChatBox } from '../components/SellerChatBox';
 import { SellerSponsoredPanel } from '../components/SellerSponsoredPanel';
+import { SellerBuyerRequestsPanel } from '../components/SellerBuyerRequestsPanel';
+import { SellerGroupDealsPanel } from '../components/SellerGroupDealsPanel';
+import {
+  DEFAULT_GROUP_DEAL_SETTINGS,
+  GROUP_DEAL_SETTINGS_DOC,
+  GROUP_DEALS_COLLECTION,
+  createOrUpdateProductGroupDeal,
+  normalizeGroupDealSettings,
+  validateGroupDealInput,
+} from '../lib/groupDeals';
 import { ModeSwitcherToggle } from '../components/ModeSwitcherToggle';
 import { LoginDropdown } from '../components/LoginDropdown';
 import { getSellerHeldBalance, getSellerWalletBalance } from '../lib/walletBalances';
 import { isDemoReviewRecord } from '../lib/demoModeHelpers';
+import { SellerBadgePill } from '../components/SellerBadgePill';
+import {
+  getSellerBadgeProgress,
+  resolveEffectiveSellerBadge,
+} from '../lib/sellerBadges';
 import {
   DateFilterPreset,
   OrderFilter,
@@ -128,6 +164,7 @@ import {
 import { SellerOverviewPanel } from './seller/SellerOverviewPanel';
 import { SellerBusinessPanels } from './seller/SellerBusinessPanels';
 import { SellerSecondaryPanels } from './seller/SellerSecondaryPanels';
+import { safeArray } from '../lib/safeArrays';
 
 interface NavSubItem {
   id: SellerTab;
@@ -167,6 +204,11 @@ export const SellerDashboardPage: React.FC = () => {
     hasSellerRole,
     demoMode,
     fbaEnabled,
+    cloudinarySettings,
+    sellerBadgeConfig,
+    recalculateSellerBadge,
+    cityList,
+    reviews: marketplaceReviews,
     sellerActiveTab: tab,
     setSellerActiveTab: setTab,
   } = useMarketplace();
@@ -249,8 +291,22 @@ export const SellerDashboardPage: React.FC = () => {
   const [variantInput, setVariantInput] = useState('');
   const [specifications, setSpecifications] = useState<ProductSpec[]>([]);
   const [productImages, setProductImages] = useState<string[]>([]);
+  const [videoLink, setVideoLink] = useState('');
+  const [uploadedVideoUrl, setUploadedVideoUrl] = useState('');
+  const [videoLinkedProductId, setVideoLinkedProductId] = useState('');
+  const [groupDealEnabled, setGroupDealEnabled] = useState(false);
+  const [groupDealPrice, setGroupDealPrice] = useState('');
+  const [groupDealRequiredPeople, setGroupDealRequiredPeople] = useState('5');
+  const [groupDealDurationDays, setGroupDealDurationDays] = useState('3');
+  const [groupDealDefaults, setGroupDealDefaults] = useState(DEFAULT_GROUP_DEAL_SETTINGS);
+  const [videoLinkError, setVideoLinkError] = useState('');
+  const [videoUploading, setVideoUploading] = useState(false);
+  const [videoUploadProgress, setVideoUploadProgress] = useState(0);
+  const [videoUploadError, setVideoUploadError] = useState('');
   const [description, setDescription] = useState('');
   const [savingProduct, setSavingProduct] = useState(false);
+  const videoUploadEnabled = isCloudinaryVideoEnabled(cloudinarySettings);
+  const detectedVideoPlatform = useMemo(() => detectVideoPlatform(videoLink), [videoLink]);
 
   // Payout Request Form & Seller Payout Account Settings
   const [payoutAmount, setPayoutAmount] = useState('');
@@ -276,6 +332,11 @@ export const SellerDashboardPage: React.FC = () => {
   const [settingBannerUrl, setSettingBannerUrl] = useState('');
   const [settingDescription, setSettingDescription] = useState('');
   const [settingPolicies, setSettingPolicies] = useState('');
+  const [settingWhatsappNumber, setSettingWhatsappNumber] = useState('');
+  const [settingShowWhatsapp, setSettingShowWhatsapp] = useState(false);
+  const [settingCountry, setSettingCountry] = useState('Pakistan');
+  const [settingCity, setSettingCity] = useState('');
+  const [settingArea, setSettingArea] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
 
   const effectiveSellerId = (
@@ -564,8 +625,27 @@ export const SellerDashboardPage: React.FC = () => {
       setSettingBannerUrl((prev) => prev || mySellerStore.banner || '');
       setSettingDescription((prev) => prev || mySellerStore.description || '');
       setSettingPolicies((prev) => prev || mySellerStore.policies || '');
+      setSettingWhatsappNumber((prev) => prev || mySellerStore.whatsappNumber || '');
+      setSettingShowWhatsapp(Boolean(mySellerStore.showWhatsappToBuyers));
+      setSettingCountry(resolveSellerCountry(mySellerStore));
+      setSettingCity((prev) => prev || mySellerStore.city || '');
+      setSettingArea((prev) => prev || mySellerStore.area || '');
     }
   }, [mySellerStore]);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'config', GROUP_DEAL_SETTINGS_DOC),
+      (snap) => {
+        if (snap.exists()) {
+          const norm = normalizeGroupDealSettings(snap.data());
+          setGroupDealDefaults(norm);
+        }
+      },
+      () => {},
+    );
+    return () => unsub();
+  }, []);
 
   // Notifications derived from real Firestore records + pending orders
   const notifications = useMemo(() => {
@@ -726,6 +806,17 @@ export const SellerDashboardPage: React.FC = () => {
     setVariantInput('');
     setSpecifications([]);
     setProductImages([]);
+    setVideoLink('');
+    setUploadedVideoUrl('');
+    setVideoLinkedProductId('');
+    setGroupDealEnabled(false);
+    setGroupDealPrice('');
+    setGroupDealRequiredPeople(String(groupDealDefaults.defaultRequiredPeople || 5));
+    setGroupDealDurationDays(String(groupDealDefaults.defaultDurationDays || 3));
+    setVideoLinkError('');
+    setVideoUploading(false);
+    setVideoUploadProgress(0);
+    setVideoUploadError('');
     setDescription('');
   }, [categories]);
 
@@ -1147,6 +1238,20 @@ export const SellerDashboardPage: React.FC = () => {
       return;
     }
 
+    if (videoUploading) {
+      showToast('Please wait for the product video upload to finish.', 'info');
+      return;
+    }
+
+    const isNewProduct = !editingProductId;
+    const videoCheck = validateProductVideoLink(videoLink, isNewProduct);
+    if (!videoCheck.valid) {
+      setVideoLinkError(videoCheck.error || '');
+      showToast(videoCheck.error || 'Please enter a valid product video link.', 'error');
+      return;
+    }
+    setVideoLinkError('');
+
     setSavingProduct(true);
     try {
       const cat = categories.find((c) => c.id === resolvedCategoryId);
@@ -1200,15 +1305,60 @@ export const SellerDashboardPage: React.FC = () => {
         fulfillmentMode: resolveEffectiveFulfillmentMode(fulfillmentMode, fbaEnabled),
         images: imgCheck.cleaned,
         imageUrl: imgCheck.cleaned[0],
+        videoLink: videoCheck.normalizedUrl,
+        videoPlatform: videoCheck.platform || '',
+        uploadedVideoUrl: uploadedVideoUrl.trim(),
+        videoLinkedProductId: videoLinkedProductId.trim(),
+        groupDealEnabled: Boolean(groupDealEnabled && groupDealDefaults.enabled),
+        ...(groupDealEnabled
+          ? {
+              groupDealPrice: Math.max(0, Math.round(Number(groupDealPrice) || 0)),
+              groupDealRequiredPeople: Math.max(2, Math.floor(Number(groupDealRequiredPeople) || 5)),
+              groupDealDurationDays: Math.max(1, Math.floor(Number(groupDealDurationDays) || 3)),
+            }
+          : {}),
         createdAt: existing?.createdAt || now,
         updatedAt: now,
       };
+
+      if (groupDealEnabled && groupDealDefaults.enabled) {
+        const gdCheck = validateGroupDealInput({
+          normalPrice: basePrice,
+          groupPrice: Number(groupDealPrice),
+          requiredPeople: Number(groupDealRequiredPeople),
+          durationDays: Number(groupDealDurationDays),
+        });
+        if (!gdCheck.valid) {
+          showToast(gdCheck.error || 'Invalid Group Deal settings.', 'error');
+          setSavingProduct(false);
+          return;
+        }
+      }
 
       if (prevPriceNum !== null && Number.isFinite(prevPriceNum) && prevPriceNum > basePrice) {
         prod.previousPrice = prevPriceNum;
       }
 
       await saveProduct(prod);
+      // Sync Group Deal doc in Firestore groupDeals collection (best-effort, never breaks product save)
+      try {
+        const existingGdSnap = await getDocs(
+          query(collection(db, GROUP_DEALS_COLLECTION), where('productId', '==', prod.id), limit(5)),
+        );
+        const existingActive = existingGdSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }) as import('../types/marketplace').GroupDeal)
+          .find((d) => d.status === 'active') || null;
+        await createOrUpdateProductGroupDeal({
+          product: prod,
+          enabled: Boolean(groupDealEnabled && groupDealDefaults.enabled),
+          requiredPeople: Number(groupDealRequiredPeople) || groupDealDefaults.defaultRequiredPeople,
+          groupPrice: Number(groupDealPrice) || 0,
+          durationDays: Number(groupDealDurationDays) || groupDealDefaults.defaultDurationDays,
+          existingDeal: existingActive,
+        });
+      } catch (gdErr) {
+        console.warn('Could not sync group deal doc:', gdErr);
+      }
       setOwnProducts((prev) => {
         const idx = prev.findIndex((p) => p.id === prod.id);
         if (idx >= 0) {
@@ -1252,8 +1402,57 @@ export const SellerDashboardPage: React.FC = () => {
     setVariantInput('');
     setSpecifications(Array.isArray(p.specifications) ? p.specifications : []);
     setProductImages(getProductImages(p));
+    setVideoLink(p.videoLink || '');
+    setUploadedVideoUrl(p.uploadedVideoUrl || '');
+    setVideoLinkedProductId(p.videoLinkedProductId || '');
+    setGroupDealEnabled(Boolean(p.groupDealEnabled));
+    setGroupDealPrice(p.groupDealPrice ? String(p.groupDealPrice) : '');
+    setGroupDealRequiredPeople(
+      String(p.groupDealRequiredPeople || groupDealDefaults.defaultRequiredPeople || 5),
+    );
+    setGroupDealDurationDays(
+      String(p.groupDealDurationDays || groupDealDefaults.defaultDurationDays || 3),
+    );
+    setVideoLinkError('');
+    setVideoUploadError('');
+    setVideoUploadProgress(0);
     setDescription(p.description || '');
     setTab('add-product');
+  };
+
+  const handleVideoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!videoUploadEnabled) {
+      setVideoUploadError(VIDEO_UPLOAD_DISABLED_NOTE);
+      return;
+    }
+    setVideoUploadError('');
+    const check = await checkVideoFileConstraints(file);
+    if (!check.valid) {
+      setVideoUploadError(check.error || 'Invalid video file.');
+      showToast(check.error || 'Invalid video file.', 'error');
+      return;
+    }
+    setVideoUploading(true);
+    setVideoUploadProgress(0);
+    try {
+      const secureUrl = await uploadVideoToCloudinary({
+        file,
+        cloudName: cloudinarySettings.cloudName,
+        uploadPreset: cloudinarySettings.uploadPreset,
+        onProgress: (pct) => setVideoUploadProgress(pct),
+      });
+      setUploadedVideoUrl(secureUrl);
+      showToast('Product video uploaded successfully!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to upload product video.';
+      setVideoUploadError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setVideoUploading(false);
+    }
   };
 
   const toggleProductStatus = async (p: Product) => {
@@ -1317,7 +1516,7 @@ export const SellerDashboardPage: React.FC = () => {
     }
     exportToCsv(`abbasihub-products-${new Date().toISOString().slice(0, 10)}.csv`, [
       ['ID', 'SKU', 'Title', 'Category', 'Brand', 'Price (PKR)', 'Stock', 'Status', 'Shipping Fee', 'Delivery Estimate'],
-      ...filteredProducts.map((p) => [
+      ...safeArray(filteredProducts).map((p) => [
         p.id,
         p.sku,
         p.title,
@@ -1340,12 +1539,12 @@ export const SellerDashboardPage: React.FC = () => {
     }
     exportToCsv(`abbasihub-orders-${new Date().toISOString().slice(0, 10)}.csv`, [
       ['SubOrder ID', 'Order ID', 'Buyer', 'City', 'Items', 'Subtotal', 'Commission', 'Net Earning', 'Status', 'Courier', 'Tracking #', 'Created At'],
-      ...filteredOrders.map((o) => [
+      ...safeArray(filteredOrders).map((o) => [
         o.id,
         o.orderId,
         o.buyerName,
         o.city,
-        o.items?.map((i) => `${i.title} x${i.quantity}`).join(' | ') || '',
+        safeArray(o.items).map((i) => `${i.title} x${i.quantity}`).join(' | ') || '',
         o.subtotal,
         o.commissionAmount,
         o.sellerNetAmount,
@@ -1420,6 +1619,9 @@ export const SellerDashboardPage: React.FC = () => {
           : prev,
       );
       showToast(`Order updated to ${getOrderStatusLabel(status)}`, 'success');
+      if (status === 'delivered' || status === 'cancelled' || status === 'refunded') {
+        void recalculateSellerBadge(order.sellerId);
+      }
     } catch {
       showToast('Could not update order status', 'error');
     }
@@ -1749,14 +1951,23 @@ export const SellerDashboardPage: React.FC = () => {
       const cleanTagline = cleanPlainString(settingTagline).slice(0, 180);
       const cleanPolicies = cleanPlainString(settingPolicies).slice(0, 800);
       const cleanDesc = cleanPlainString(settingDescription).slice(0, 1000);
+      const cleanWhatsapp = cleanPlainString(settingWhatsappNumber).replace(/[^\d+\s-]/g, '').slice(0, 32);
+      const cleanCountry = cleanPlainString(settingCountry).slice(0, 80) || 'Pakistan';
+      const cleanCity = cleanPlainString(settingCity).slice(0, 60);
+      const cleanArea = cleanPlainString(settingArea).slice(0, 100);
       if (effectiveSellerId) {
         await updateDoc(doc(db, 'sellers', effectiveSellerId), {
           storeName: cleanStore,
           tagline: cleanTagline,
+          country: cleanCountry,
+          city: cleanCity,
+          area: cleanArea,
           logo: cleanLogo,
           banner: cleanBanner,
           description: cleanDesc,
           policies: cleanPolicies,
+          whatsappNumber: cleanWhatsapp,
+          showWhatsappToBuyers: Boolean(settingShowWhatsapp),
           updatedAt: now,
         });
 
@@ -1801,10 +2012,14 @@ export const SellerDashboardPage: React.FC = () => {
           ...mySellerStore,
           storeName: cleanStore,
           tagline: cleanTagline,
+          city: cleanCity,
+          area: cleanArea,
           logo: cleanLogo,
           banner: cleanBanner,
           description: cleanDesc,
           policies: cleanPolicies,
+          whatsappNumber: cleanWhatsapp,
+          showWhatsappToBuyers: Boolean(settingShowWhatsapp),
           updatedAt: now,
         });
       }
@@ -1839,6 +2054,16 @@ export const SellerDashboardPage: React.FC = () => {
       icon: ShoppingCart,
       orderFilterPreset: 'all',
       badge: pendingOrdersCount || sellerOrders.length || undefined,
+    },
+    {
+      id: 'buyer-requests',
+      label: 'Buyer Requests',
+      icon: Megaphone,
+    },
+    {
+      id: 'group-deals',
+      label: 'Group Deals',
+      icon: Users,
     },
     {
       id: 'inventory',
@@ -2044,7 +2269,7 @@ export const SellerDashboardPage: React.FC = () => {
                         <div className="px-2 py-1 text-[10px] font-bold uppercase text-[#758197]">
                           Tools &amp; Sections
                         </div>
-                        {globalSearchResults.modules.map((m) => (
+                        {safeArray(globalSearchResults.modules).map((m) => (
                           <button
                             key={`${m.id}-${m.label}`}
                             type="button"
@@ -2069,7 +2294,7 @@ export const SellerDashboardPage: React.FC = () => {
                         <div className="px-2 py-1 text-[10px] font-bold uppercase text-[#758197]">
                           My Products
                         </div>
-                        {globalSearchResults.products.map((p) => (
+                        {safeArray(globalSearchResults.products).map((p) => (
                           <button
                             key={p.id}
                             type="button"
@@ -2093,7 +2318,7 @@ export const SellerDashboardPage: React.FC = () => {
                         <div className="px-2 py-1 text-[10px] font-bold uppercase text-[#758197]">
                           Orders
                         </div>
-                        {globalSearchResults.orders.map((o) => (
+                        {safeArray(globalSearchResults.orders).map((o) => (
                           <button
                             key={o.id}
                             type="button"
@@ -2699,7 +2924,65 @@ export const SellerDashboardPage: React.FC = () => {
         <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-6 pb-24">
           <div className="max-w-[1260px] mx-auto space-y-5">
             {/* 1. OVERVIEW DASHBOARD */}
-            {tab === 'overview' && (
+            {tab === 'overview' && (() => {
+              const myRevs = safeArray(marketplaceReviews).filter((r) => r.sellerId === effectiveSellerId);
+              const badgeInfo = resolveEffectiveSellerBadge(
+                mySellerStore || { sellerId: effectiveSellerId, storeName: effectiveStoreName },
+                sellerBadgeConfig,
+                myRevs,
+                safeArray(sellerOrders),
+              );
+              const badgeProgress = getSellerBadgeProgress(
+                badgeInfo.metrics,
+                badgeInfo.level,
+                sellerBadgeConfig,
+              );
+              return (
+              <div className="space-y-4">
+                <section className="bg-white rounded-2xl border border-[#E5EAF2] p-4 sm:p-5 space-y-3 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#758197]">
+                        <Award className="w-4 h-4 text-[#0B5ED7]" />
+                        Seller Badge
+                      </span>
+                      <SellerBadgePill
+                        level={badgeInfo.level}
+                        config={badgeInfo.levelConfig}
+                        size="md"
+                      />
+                      {badgeInfo.isManualOverride && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                          Assigned by Admin
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-semibold text-[#0B5ED7]">
+                      {badgeProgress.nextBenefitText}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-700">
+                        {badgeProgress.summaryText}
+                      </span>
+                      <span className="font-bold text-slate-900 tabular-nums">
+                        {badgeProgress.progressPct}%
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        style={{
+                          width: `${badgeProgress.progressPct}%`,
+                          backgroundColor:
+                            badgeProgress.nextLevelConfig?.color || badgeInfo.levelConfig.color,
+                        }}
+                        className="h-full rounded-full transition-all duration-300"
+                      />
+                    </div>
+                  </div>
+                </section>
               <SellerOverviewPanel
                 loading={loadingDashboardData}
                 dataError={dashboardError}
@@ -2748,7 +3031,9 @@ export const SellerDashboardPage: React.FC = () => {
                 onOpenOrderDetail={setSelectedOrderDetail}
                 onEditProduct={startEditProduct}
               />
-            )}
+              </div>
+              );
+            })()}
 
             {/* 2. MY BUSINESS: ANALYTICS, REPORTS, ACCOUNT HEALTH */}
             {(tab === 'analytics' || tab === 'reports' || tab === 'health') && (
@@ -2815,11 +3100,11 @@ export const SellerDashboardPage: React.FC = () => {
                       <div>
                         <label className="block text-xs font-semibold text-[#17233B] mb-1">Category *</label>
                         <select
-                          value={categoryId || categories[0]?.id || 'electronics'}
+                          value={categoryId || safeArray(categories)[0]?.id || 'electronics'}
                           onChange={(e) => setCategoryId(e.target.value)}
                           className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm bg-white outline-none focus:border-[#0964D8]"
                         >
-                          {categories.map((c) => (
+                          {safeArray(categories).map((c) => (
                             <option key={c.id} value={c.id}>
                               {c.name}
                             </option>
@@ -3010,16 +3295,292 @@ export const SellerDashboardPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="bg-white rounded-2xl border border-[#E5EAF2] p-5 space-y-3">
+                  <div className="bg-white rounded-2xl border border-[#E5EAF2] p-5 space-y-5">
                     <div className="text-xs font-bold uppercase tracking-wider text-[#758197]">
-                      3. Product Media (1–6 Images)
+                      3. Product Media (1–6 Images &amp; Video)
                     </div>
                     <ProductMultiImageUploader
                       images={productImages}
                       onChange={setProductImages}
                       showToast={showToast}
                     />
+
+                    {/* Product Video Link (Required for new products) */}
+                    <div className="pt-4 border-t border-[#E5EAF2] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="seller-product-video-link"
+                          className="text-xs font-semibold text-[#17233B] inline-flex items-center gap-1.5"
+                        >
+                          <Video className="w-3.5 h-3.5 text-[#0964D8]" />
+                          Product Video Link
+                          {!editingProductId ? (
+                            <span className="text-red-500">*</span>
+                          ) : (
+                            <span className="text-[11px] font-normal text-[#758197]">
+                              (Optional for existing products)
+                            </span>
+                          )}
+                        </label>
+                        {detectedVideoPlatform && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#0B5ED7] text-[10px] font-bold">
+                            <Check className="w-3 h-3" />
+                            Detected: {VIDEO_PLATFORM_LABELS[detectedVideoPlatform]}
+                          </span>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="seller-product-video-link"
+                          type="url"
+                          value={videoLink}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setVideoLink(val);
+                            if (videoLinkError) {
+                              const check = validateProductVideoLink(val, !editingProductId);
+                              setVideoLinkError(check.valid ? '' : check.error || '');
+                            }
+                          }}
+                          onBlur={() => {
+                            if (videoLink.trim()) {
+                              const check = validateProductVideoLink(videoLink, !editingProductId);
+                              setVideoLinkError(check.valid ? '' : check.error || '');
+                            }
+                          }}
+                          placeholder="https://youtube.com/shorts/... or TikTok / Facebook / Instagram link"
+                          maxLength={500}
+                          required={!editingProductId}
+                          className={`w-full h-10 pl-9 pr-3 rounded-xl border text-sm outline-none transition-colors ${
+                            videoLinkError
+                              ? 'border-red-400 focus:border-red-500 bg-red-50/40'
+                              : 'border-[#E5EAF2] focus:border-[#0964D8]'
+                          }`}
+                        />
+                      </div>
+                      <p className="text-[11px] text-[#758197]">{VIDEO_LINK_HELPER}</p>
+                      {videoLinkError && (
+                        <p role="alert" className="text-xs font-medium text-red-600">
+                          {videoLinkError}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Optional Direct MP4 Upload via Cloudinary */}
+                    <div className="pt-4 border-t border-[#E5EAF2] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-[#17233B] inline-flex items-center gap-1.5">
+                          <Upload className="w-3.5 h-3.5 text-[#0964D8]" />
+                          Upload Video (Optional)
+                        </label>
+                        <span className="text-[11px] text-[#758197]">
+                          MP4 · Max 30 sec · Max 20 MB
+                        </span>
+                      </div>
+
+                      {!videoUploadEnabled ? (
+                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3.5 py-3 text-xs text-slate-600 flex items-center gap-2">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>{VIDEO_UPLOAD_DISABLED_NOTE}</span>
+                        </div>
+                      ) : uploadedVideoUrl ? (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-16 h-16 rounded-lg overflow-hidden bg-black shrink-0 relative">
+                              <video
+                                src={uploadedVideoUrl}
+                                muted
+                                playsInline
+                                className="w-full h-full object-cover"
+                              />
+                              <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                                <Play className="w-4 h-4 fill-white" />
+                              </span>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-emerald-800 flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Uploaded MP4 Ready
+                              </div>
+                              <p className="text-[11px] text-emerald-700 truncate max-w-[260px]">
+                                Plays first on Videos page &amp; product modal.
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUploadedVideoUrl('');
+                              setVideoUploadProgress(0);
+                            }}
+                            className="h-8 px-3 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <label
+                            className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors ${
+                              videoUploading
+                                ? 'border-blue-300 bg-blue-50/40 cursor-wait'
+                                : 'border-[#CBD5E1] bg-slate-50 hover:bg-blue-50/40 hover:border-[#0964D8] cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="file"
+                              accept="video/mp4,.mp4"
+                              disabled={videoUploading}
+                              onChange={(e) => void handleVideoFileSelected(e)}
+                              className="hidden"
+                            />
+                            {videoUploading ? (
+                              <>
+                                <Loader2 className="w-5 h-5 text-[#0964D8] animate-spin" />
+                                <span className="text-xs font-semibold text-[#0B5ED7]">
+                                  Uploading video... {videoUploadProgress}%
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Upload className="w-5 h-5 text-[#0964D8]" />
+                                <span className="text-xs font-semibold text-[#17233B]">
+                                  Click to select an MP4 video
+                                </span>
+                                <span className="text-[11px] text-[#758197]">
+                                  Direct upload via Cloudinary (max 30 seconds, max 20 MB)
+                                </span>
+                              </>
+                            )}
+                          </label>
+
+                          {videoUploading && (
+                            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className="h-full bg-[#0B5ED7] transition-all duration-200"
+                                style={{ width: `${videoUploadProgress}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {videoUploadError && (
+                        <p role="alert" className="text-xs font-medium text-red-600">
+                          {videoUploadError}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Link own product for "I Want This" button */}
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <label className="block text-xs font-semibold text-[#17233B]">
+                        Link Product to This Video (for &ldquo;I Want This&rdquo; button)
+                      </label>
+                      <select
+                        value={videoLinkedProductId}
+                        onChange={(e) => setVideoLinkedProductId(e.target.value)}
+                        className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] bg-white text-xs sm:text-sm text-[#17233B] outline-none focus:border-[#0964D8] cursor-pointer"
+                      >
+                        <option value="">This product (default)</option>
+                        <option value={NO_LINKED_PRODUCT_VALUE}>
+                          No linked product — open &ldquo;I Want This&rdquo; form
+                        </option>
+                        {safeArray(myProducts)
+                          .filter((item) => item.id !== editingProductId)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.title}
+                            </option>
+                          ))}
+                      </select>
+                      <p className="text-[11px] text-[#758197]">
+                        If no product is linked, tapping &ldquo;I Want This&rdquo; opens the Request form pre-filled with your video title.
+                      </p>
+                    </div>
                   </div>
+
+                  {/* Group Deal Settings */}
+                  {groupDealDefaults.enabled && (
+                    <div className="bg-white rounded-2xl border border-[#E5EAF2] p-5 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs font-bold uppercase tracking-wider text-[#0B5ED7]">
+                            Group Deal
+                          </div>
+                          <p className="text-xs text-[#758197] mt-0.5">
+                            Allow buyers to team up for a lower price. No payment until target is reached.
+                          </p>
+                        </div>
+                        <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                          <span className="text-xs font-bold text-[#17233B]">
+                            Allow Group Deal
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={groupDealEnabled}
+                            onClick={() => setGroupDealEnabled((v) => !v)}
+                            className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer ${
+                              groupDealEnabled ? 'bg-[#0B5ED7]' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                                groupDealEnabled ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </label>
+                      </div>
+
+                      {groupDealEnabled && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233B] mb-1">
+                              People needed
+                            </label>
+                            <input
+                              type="number"
+                              min={2}
+                              max={100}
+                              value={groupDealRequiredPeople}
+                              onChange={(e) => setGroupDealRequiredPeople(e.target.value)}
+                              className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233B] mb-1">
+                              Group Price (Rs) *
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={groupDealPrice}
+                              onChange={(e) => setGroupDealPrice(e.target.value)}
+                              placeholder="Less than normal price"
+                              className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233B] mb-1">
+                              Deal duration (days)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={groupDealDurationDays}
+                              onChange={(e) => setGroupDealDurationDays(e.target.value)}
+                              className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none tabular-nums"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="bg-white rounded-2xl border border-[#E5EAF2] p-5 space-y-5">
                     <div className="text-xs font-bold uppercase tracking-wider text-[#758197]">
@@ -3054,9 +3615,9 @@ export const SellerDashboardPage: React.FC = () => {
                           Add Option
                         </button>
                       </div>
-                      {variants.length > 0 && (
+                      {safeArray(variants).length > 0 && (
                         <div className="flex flex-wrap gap-2 pt-1">
-                          {variants.map((v) => (
+                          {safeArray(variants).map((v) => (
                             <span
                               key={v}
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E5EAF2] bg-slate-50 text-xs font-semibold text-[#17233B]"
@@ -3095,9 +3656,9 @@ export const SellerDashboardPage: React.FC = () => {
                           Add Spec
                         </button>
                       </div>
-                      {specifications.length > 0 && (
+                      {safeArray(specifications).length > 0 && (
                         <div className="space-y-2">
-                          {specifications.map((spec, idx) => (
+                          {safeArray(specifications).map((spec, idx) => (
                             <div key={idx} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
                               <input
                                 value={spec.label}
@@ -3276,7 +3837,7 @@ export const SellerDashboardPage: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        filteredProducts.map((p) => {
+                        safeArray(filteredProducts).map((p) => {
                           const imgCount = getProductImages(p).length;
                           const stockVal = Number(p.stock) || 0;
                           return (
@@ -3302,10 +3863,10 @@ export const SellerDashboardPage: React.FC = () => {
                                       <span className="font-mono">{p.sku}</span>
                                       <span>·</span>
                                       <span>{imgCount} photo{imgCount === 1 ? '' : 's'}</span>
-                                      {p.variants && p.variants.length > 0 && (
+                                      {safeArray(p.variants).length > 0 && (
                                         <>
                                           <span>·</span>
-                                          <span>{p.variants.length} opt</span>
+                                          <span>{safeArray(p.variants).length} opt</span>
                                         </>
                                       )}
                                       {(() => {
@@ -3373,6 +3934,11 @@ export const SellerDashboardPage: React.FC = () => {
                                 >
                                   {p.status === 'active' ? 'Active' : 'Inactive'}
                                 </button>
+                                {hasProductVideo(p) && (
+                                  <div className="mt-1 text-[10px] font-semibold text-fuchsia-700 whitespace-nowrap">
+                                    Requested from this video: {Number(p.yehiChahiyeTaps || 0)}
+                                  </div>
+                                )}
                               </td>
                               <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
                                 <button
@@ -3497,12 +4063,12 @@ export const SellerDashboardPage: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        filteredOrders.map((o) => (
+                        safeArray(filteredOrders).map((o) => (
                           <tr key={o.id} className="hover:bg-slate-50/60">
                             <td className="px-4 py-3">
                               <div className="font-mono text-xs font-semibold text-[#17233B]">{o.orderId}</div>
                               <div className="text-[11px] text-[#758197]">
-                                {o.items?.reduce((s, i) => s + (i.quantity || 1), 0) || 1} item(s) ·{' '}
+                                {safeArray(o.items).reduce((s, i) => s + (i.quantity || 1), 0) || 1} item(s) ·{' '}
                                 {o.createdAt ? new Date(o.createdAt).toLocaleDateString() : ''}
                               </div>
                               {o.trackingNumber && (
@@ -3918,7 +4484,7 @@ export const SellerDashboardPage: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        payouts.map((po) => (
+                        safeArray(payouts).map((po) => (
                           <tr key={po.id}>
                             <td className="px-4 py-3 font-mono text-xs">{po.id}</td>
                             <td className="px-4 py-3">
@@ -3976,6 +4542,59 @@ export const SellerDashboardPage: React.FC = () => {
                         onChange={(e) => setSettingTagline(e.target.value)}
                         placeholder="e.g. Official Electronics & Gadgets Store"
                         maxLength={180}
+                        className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none focus:border-[#0964D8]"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17233B] mb-1 flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-[#0964D8]" />
+                        Country *
+                      </label>
+                      <select
+                        required
+                        value={settingCountry}
+                        onChange={(e) => setSettingCountry(e.target.value)}
+                        className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] bg-white text-sm outline-none focus:border-[#0964D8] cursor-pointer"
+                      >
+                        {ALL_COUNTRIES.map((countryName) => (
+                          <option key={countryName} value={countryName}>
+                            {countryName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17233B] mb-1 flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-[#0964D8]" />
+                        City *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        list="seller-store-cities"
+                        value={settingCity}
+                        onChange={(e) => setSettingCity(e.target.value)}
+                        placeholder="e.g. Lahore, Dubai, London"
+                        maxLength={60}
+                        className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] bg-white text-sm outline-none focus:border-[#0964D8]"
+                      />
+                      <datalist id="seller-store-cities">
+                        {safeArray(cityList).map((cityName) => (
+                          <option key={cityName} value={cityName} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17233B] mb-1">
+                        Area (Optional)
+                      </label>
+                      <input
+                        value={settingArea}
+                        onChange={(e) => setSettingArea(e.target.value)}
+                        placeholder="e.g. Downtown, Saddar, Gulberg"
+                        maxLength={100}
                         className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none focus:border-[#0964D8]"
                       />
                     </div>
@@ -4086,6 +4705,74 @@ export const SellerDashboardPage: React.FC = () => {
                       />
                     </div>
                   </div>
+
+                  {/* WhatsApp Buyer Contact Settings (gated by Seller Badge Level) */}
+                  {(() => {
+                    const myRevs = safeArray(marketplaceReviews).filter((r) => r.sellerId === effectiveSellerId);
+                    const badgeInfo = resolveEffectiveSellerBadge(
+                      mySellerStore || { sellerId: effectiveSellerId, storeName: effectiveStoreName },
+                      sellerBadgeConfig,
+                      myRevs,
+                      safeArray(sellerOrders),
+                    );
+                    const requiredLvl = sellerBadgeConfig?.whatsappStartLevel ?? 3;
+                    const requiredLvlCfg = safeArray(sellerBadgeConfig?.levels).find((l) => l.level === requiredLvl);
+                    return (
+                      <div className="pt-4 border-t border-[#E5EAF2] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h2 className="font-display font-bold text-base text-[#17233B] flex items-center gap-2">
+                              <MessageCircle className="w-4 h-4 text-emerald-600" />
+                              WhatsApp Contact for Buyers
+                            </h2>
+                            <p className="text-xs text-[#758197] mt-0.5">
+                              {badgeInfo.whatsappAllowedByBadge
+                                ? 'Your badge unlocks WhatsApp. Buyers will see the WhatsApp button only when the toggle below is ON.'
+                                : `WhatsApp button unlocks at Level ${requiredLvl} (${requiredLvlCfg?.name || 'Trusted Seller'}). Your current badge is Level ${badgeInfo.level} (${badgeInfo.levelConfig.name}).`}
+                            </p>
+                          </div>
+                          <SellerBadgePill level={badgeInfo.level} config={badgeInfo.levelConfig} size="sm" />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233B] mb-1">
+                              WhatsApp Number
+                            </label>
+                            <input
+                              type="tel"
+                              value={settingWhatsappNumber}
+                              onChange={(e) => setSettingWhatsappNumber(e.target.value)}
+                              placeholder="e.g. +923001234567"
+                              maxLength={32}
+                              className="w-full h-10 px-3 rounded-xl border border-[#E5EAF2] text-sm outline-none focus:border-[#0964D8]"
+                            />
+                          </div>
+
+                          <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[#E5EAF2] bg-slate-50/70 cursor-pointer">
+                            <span className="text-xs font-semibold text-[#17233B]">
+                              Show my WhatsApp to buyers
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={settingShowWhatsapp}
+                              onClick={() => setSettingShowWhatsapp((v) => !v)}
+                              className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
+                                settingShowWhatsapp ? 'bg-emerald-600' : 'bg-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                                  settingShowWhatsapp ? 'translate-x-5' : 'translate-x-0'
+                                }`}
+                              />
+                            </button>
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="pt-4 border-t border-[#E5EAF2] space-y-4">
                     <div>
@@ -4232,7 +4919,7 @@ export const SellerDashboardPage: React.FC = () => {
                       </div>
                     ) : (
                       <div className="divide-y divide-[#E5EAF2] max-h-[420px] overflow-y-auto">
-                        {filteredChats.map((c) => (
+                        {safeArray(filteredChats).map((c) => (
                           <button
                             key={c.id}
                             type="button"
@@ -4279,6 +4966,16 @@ export const SellerDashboardPage: React.FC = () => {
               </div>
             )}
 
+            {/* 8B. BUYER REQUESTS ("I Want This") */}
+            {tab === 'buyer-requests' && (
+              <SellerBuyerRequestsPanel seller={mySellerStore} myProducts={myProducts} />
+            )}
+
+            {/* 8C. GROUP DEALS */}
+            {tab === 'group-deals' && (
+              <SellerGroupDealsPanel seller={mySellerStore} />
+            )}
+
             {/* 9. NOTIFICATIONS */}
             {tab === 'notifications' && (
               <div className="space-y-4">
@@ -4291,7 +4988,7 @@ export const SellerDashboardPage: React.FC = () => {
                       No new notifications right now.
                     </div>
                   ) : (
-                    notifications.map((n) => (
+                    safeArray(notifications).map((n) => (
                       <div
                         key={n.id}
                         className={`rounded-2xl border p-4 flex items-start gap-3 ${
@@ -4649,7 +5346,7 @@ export const SellerDashboardPage: React.FC = () => {
             <div className="space-y-2">
               <div className="text-xs font-bold text-[#17233B]">Ordered Line Items</div>
               <div className="divide-y divide-[#E5EAF2] border border-[#E5EAF2] rounded-xl overflow-hidden">
-                {(selectedOrderDetail.items || []).map((item, idx) => (
+                {safeArray(selectedOrderDetail.items).map((item, idx) => (
                   <div key={`${item.productId}-${idx}`} className="p-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       {item.imageUrl ? (

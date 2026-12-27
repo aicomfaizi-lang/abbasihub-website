@@ -36,6 +36,7 @@ import { formatPrice } from '../../data/catalog';
 import { getOrderStatusLabel } from '../../lib/orderTracking';
 import { getMainProductImage } from '../../lib/productImages';
 import { CurrencyCode, Product, SellerOrder } from '../../types/marketplace';
+import { safeArray } from '../../lib/safeArrays';
 import {
   AccountHealthMetrics,
   DATE_FILTER_OPTIONS,
@@ -63,7 +64,8 @@ export const MiniSparkline: React.FC<SparklineProps> = ({
   height = 28,
 }) => {
   const gradId = useId().replace(/:/g, '');
-  const safe = points.length >= 2 ? points : [0, 0];
+  const safePts = safeArray<number>(points);
+  const safe = safePts.length >= 2 ? safePts : [0, 0];
   const max = Math.max(...safe, 1);
   const w = 84;
   const h = height;
@@ -490,13 +492,13 @@ export const SellerOverviewPanel: React.FC<SellerOverviewPanelProps> = ({
           </button>
         </div>
 
-        {topSellingProducts.length === 0 ? (
+        {safeArray(topSellingProducts).length === 0 ? (
           <div className="py-8 text-center text-xs text-[#758197]">
             No product sales recorded in {dateRangeLabel.toLowerCase()}. Share your store or promote a listing to drive orders.
           </div>
         ) : (
           <div className="divide-y divide-[#E5EAF2] dark:divide-slate-800">
-            {topSellingProducts.slice(0, 3).map((item) => {
+            {safeArray(topSellingProducts).slice(0, 3).map((item) => {
               const fallbackImg = item.product ? getMainProductImage(item.product) : item.imageUrl;
               return (
                 <button
@@ -779,7 +781,7 @@ export const SellerOverviewPanel: React.FC<SellerOverviewPanelProps> = ({
 
           <div className="h-48 sm:h-56 w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180}>
-              <AreaChart data={salesSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+              <AreaChart data={safeArray(salesSeries)} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                 <defs>
                   <linearGradient id="sellerSalesFill" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#0964D8" stopOpacity={0.22} />
@@ -934,7 +936,7 @@ export const SellerOverviewPanel: React.FC<SellerOverviewPanelProps> = ({
             </div>
 
             <div className="divide-y divide-[#E5EAF2] dark:divide-slate-800">
-              {actionRows.map((row) => {
+              {safeArray(actionRows).map((row) => {
                 const Icon = row.icon;
                 return (
                   <button
@@ -998,7 +1000,7 @@ export const SellerOverviewPanel: React.FC<SellerOverviewPanelProps> = ({
               </button>
             </div>
 
-            {recentOrders.length === 0 ? (
+            {safeArray(recentOrders).length === 0 ? (
               <div className="py-8 text-center text-xs text-[#758197]">
                 No orders yet. Orders placed by customers will appear here in real time.
               </div>
@@ -1015,8 +1017,8 @@ export const SellerOverviewPanel: React.FC<SellerOverviewPanelProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5EAF2] dark:divide-slate-800">
-                    {recentOrders.slice(0, 4).map((o) => {
-                      const firstItem = o.items?.[0];
+                    {safeArray(recentOrders).slice(0, 4).map((o) => {
+                      const firstItem = safeArray(o.items)[0];
                       return (
                         <tr
                           key={o.id}

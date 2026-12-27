@@ -1,11 +1,12 @@
 import React from 'react';
-import { Eye, Heart, ShoppingCart, Star } from 'lucide-react';
+import { Eye, Heart, MapPin, ShoppingCart, Star } from 'lucide-react';
 import { Product } from '../types/marketplace';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { discountPercent, formatPrice } from '../data/catalog';
 import { ProductVisual } from './VisualAssets';
 import { VerifiedBadge } from './VerifiedBadge';
+import { SellerBadgePill } from './SellerBadgePill';
 import { isProductSponsoredActive } from '../lib/sponsored';
 import { getMainProductImage } from '../lib/productImages';
 import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
@@ -15,7 +16,7 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
-  const { currency, sellers, navigate, addToCart, wishlist, toggleWishlist, setQuickViewProduct, t, fbaEnabled } =
+  const { currency, sellers, navigate, addToCart, wishlist, toggleWishlist, setQuickViewProduct, t, fbaEnabled, getSellerBadgeInfo } =
     useMarketplace();
   const { websiteName } = useSiteConfig();
 
@@ -23,6 +24,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const disc = discountPercent(product.price, product.previousPrice);
   const sellerObj = sellers.find((s) => s.sellerId === product.sellerId);
   const isVerifiedSeller = sellerObj?.status === 'approved' && !sellerObj?.isBlocked;
+  const sellerBadge = getSellerBadgeInfo(product.sellerId, sellerObj);
   const isSponsored = isProductSponsoredActive(product);
   const fulfillmentBadge = getFulfillmentBadgeMeta(product.fulfillmentMode, fbaEnabled, websiteName);
 
@@ -79,13 +81,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
       {/* Details */}
       <div className="p-3.5 pt-1 flex-1 flex flex-col">
-        <button
-          onClick={() => navigate('seller-store', { sellerId: product.sellerId })}
-          className="text-[11px] text-slate-500 hover:text-[#0B5ED7] text-left flex items-center gap-1 min-w-0 mb-0.5 cursor-pointer"
-        >
-          <span className="truncate">{product.sellerName || `${websiteName} Store`}</span>
-          {isVerifiedSeller && <VerifiedBadge size="sm" />}
-        </button>
+        <div className="flex items-center gap-1 flex-wrap mb-1 min-w-0">
+          <button
+            onClick={() => navigate('seller-store', { sellerId: product.sellerId })}
+            className="text-[11px] text-slate-500 hover:text-[#0B5ED7] text-left flex items-center gap-1 min-w-0 cursor-pointer"
+          >
+            <span className="truncate">{product.sellerName || `${websiteName} Store`}</span>
+            {isVerifiedSeller && <VerifiedBadge size="sm" />}
+          </button>
+          <SellerBadgePill level={sellerBadge.level} config={sellerBadge.levelConfig} size="xs" />
+        </div>
 
         <button
           onClick={() => navigate('product', { productId: product.id })}
@@ -125,12 +130,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           )}
         </div>
 
-        <div className="mb-2.5">
+        <div className="mb-2.5 flex items-center gap-1.5 flex-wrap">
           <span
             className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-bold ${fulfillmentBadge.className}`}
           >
             {fulfillmentBadge.label}
           </span>
+          {(sellerObj?.city || sellerObj?.country) && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+              <MapPin className="w-2.5 h-2.5 text-[#0B5ED7] shrink-0" />
+              <span className="truncate max-w-[110px]">
+                {sellerObj?.city
+                  ? sellerObj.country && sellerObj.country !== 'Pakistan'
+                    ? `${sellerObj.city}, ${sellerObj.country}`
+                    : sellerObj.city
+                  : sellerObj?.country}
+              </span>
+            </span>
+          )}
         </div>
 
         <button

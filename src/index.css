@@ -363,3 +363,26 @@ html.dark textarea::placeholder {
   color: #0f172a !important;
 }
 
+/* =========================================================================
+ * Videos Empty State Gentle Pulse (scale 1 -> 1.05)
+ * ========================================================================= */
+@keyframes videosEmptyPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+.videos-empty-pulse {
+  animation: videosEmptyPulse 3s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .videos-empty-pulse {
+    animation: none !important;
+  }
+}

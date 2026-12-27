@@ -46,6 +46,7 @@ import { getBuyerWalletBalance } from '../lib/walletBalances';
 import { isDemoOrderRecord } from '../data/demoCatalog';
 import { isDemoCartItem } from '../lib/demoModeHelpers';
 import { toInternationalPhone, validateAccountOrCheckoutPhone } from '../lib/phoneValidation';
+import { safeArray } from '../lib/safeArrays';
 
 interface Props {
   mode: 'cart' | 'checkout';
@@ -251,9 +252,11 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
     };
   }, [firebaseUser, mode, setCountry, userProfile?.address]);
 
+  const safeCart = useMemo(() => safeArray(cart), [cart]);
+
   const groupedBySeller = useMemo(() => {
     const map = new Map<string, { sellerName: string; items: CartItem[]; shipping: number; subtotal: number }>();
-    for (const item of cart) {
+    for (const item of safeCart) {
       const existing = map.get(item.sellerId) || {
         sellerName: item.sellerName,
         items: [],
@@ -266,10 +269,10 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
       map.set(item.sellerId, existing);
     }
     return Array.from(map.entries());
-  }, [cart]);
+  }, [safeCart]);
 
   const grandTotal = cartSubtotal + cartShipping;
-  const hasDemoCartItems = useMemo(() => cart.some((item) => isDemoCartItem(item)), [cart]);
+  const hasDemoCartItems = useMemo(() => safeCart.some((item) => isDemoCartItem(item)), [safeCart]);
 
   const isBuyerWalletSelected = paymentMethod === 'buyer_wallet' && !isWalletLocked;
   const isCodSelected = paymentMethod === 'cod' && isCodEnabled;
@@ -506,7 +509,7 @@ export const CartCheckoutPage: React.FC<Props> = ({ mode }) => {
                 </div>
 
                 <div className="divide-y divide-slate-100">
-                  {group.items.map((item) => (
+                  {safeArray(group.items).map((item) => (
                     <div key={`${item.productId}-${item.variant || ''}`} className="p-4 flex items-center gap-4">
                       <div className="w-20 h-20 rounded-xl border border-slate-100 bg-white p-1.5 shrink-0">
                         <ProductVisual imageUrl={item.imageUrl} visualKey={item.visualKey} title={item.title} />

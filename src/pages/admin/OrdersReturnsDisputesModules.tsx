@@ -48,6 +48,7 @@ import {
   callAdminVerifyOrderPayment,
   USE_CLOUD_FUNCTIONS,
 } from '../../lib/secureBackend';
+import { safeArray } from '../../lib/safeArrays';
 import {
   DisputeRecord,
   ManualWalletTransaction,
@@ -75,7 +76,9 @@ export const OrdersManagementPanel: React.FC<{
   onNotify: (recipientId: string, type: 'order', title: string, message: string) => Promise<void>;
   onNotifySeller?: (recipientId: string, type: 'order', title: string, message: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
-}> = ({ orders, sellerOrders, adminEmail, onRefresh, onLog, onNotify, onNotifySeller, showToast }) => {
+}> = ({ orders: rawOrders, sellerOrders: rawSellerOrders, adminEmail, onRefresh, onLog, onNotify, onNotifySeller, showToast }) => {
+  const orders = useMemo(() => safeArray<MarketplaceOrder>(rawOrders), [rawOrders]);
+  const sellerOrders = useMemo(() => safeArray<SellerOrder>(rawSellerOrders), [rawSellerOrders]);
   const { ap } = useMarketplace();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -906,7 +909,7 @@ export const OrdersManagementPanel: React.FC<{
                       </td>
                       <td className={tdCls}>
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="uppercase font-semibold">{o.paymentMethod.replace(/_/g, ' ')}</span>
+                          <span className="uppercase font-semibold">{String(o.paymentMethod || 'cod').replace(/_/g, ' ')}</span>
                           <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${pBadge.className}`}>
                             {pBadge.label}
                           </span>
@@ -1221,8 +1224,8 @@ export const OrdersManagementPanel: React.FC<{
             </div>
 
             <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
-              <div className="text-xs font-bold text-slate-900">Ordered Items ({(selected.items || []).length})</div>
-              {(selected.items || []).map((item, idx) => (
+              <div className="text-xs font-bold text-slate-900">Ordered Items ({safeArray(selected.items).length})</div>
+              {safeArray(selected.items).map((item, idx) => (
                 <div key={idx} className="flex justify-between text-xs">
                   <span>{item.title} × {item.quantity}</span>
                   <span className="font-bold tabular-nums">{formatPkr(item.price * item.quantity)}</span>
@@ -1230,10 +1233,10 @@ export const OrdersManagementPanel: React.FC<{
               ))}
             </div>
 
-            {selected.statusHistory && selected.statusHistory.length > 0 && (
+            {safeArray(selected.statusHistory).length > 0 && (
               <div className="rounded-xl bg-blue-50/50 border border-blue-100 p-3.5 space-y-1.5">
                 <div className="text-xs font-bold text-slate-900">Order Status History</div>
-                {selected.statusHistory.map((h, i) => (
+                {safeArray(selected.statusHistory).map((h, i) => (
                   <div key={i} className="text-[11px] text-slate-600">
                     <span className="font-bold uppercase text-[#0B5ED7]">{h.status}</span> · {h.updatedBy || 'System'} · {new Date(h.timestamp).toLocaleString()}
                   </div>
@@ -1284,7 +1287,8 @@ export const ReturnsRefundsPanel: React.FC<{
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   onNotify: (recipientId: string, type: 'refund', title: string, message: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
-}> = ({ disputes, onRefresh, onLog, onNotify, showToast }) => {
+}> = ({ disputes: rawDisputes, onRefresh, onLog, onNotify, showToast }) => {
+  const disputes = useMemo(() => safeArray<DisputeRecord>(rawDisputes), [rawDisputes]);
   const returns = useMemo(() => disputes.filter((d) => d.type === 'return' || d.type === 'refund'), [disputes]);
   const [active, setActive] = useState<DisputeRecord | null>(null);
   const [note, setNote] = useState('');
@@ -1516,7 +1520,8 @@ export const DisputesManagementPanel: React.FC<{
   onRefresh: () => void;
   onLog: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
-}> = ({ disputes, onRefresh, onLog, showToast }) => {
+}> = ({ disputes: rawDisputes, onRefresh, onLog, showToast }) => {
+  const disputes = useMemo(() => safeArray<DisputeRecord>(rawDisputes), [rawDisputes]);
   const [selected, setSelected] = useState<DisputeRecord | null>(null);
   const [adminNotes, setAdminNotes] = useState('');
 
@@ -1625,16 +1630,33 @@ export const PaymentsTransactionsPanel: React.FC<{
   onLog?: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
   showToast?: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }> = ({
-  orders,
-  walletTransactions,
-  walletTopups = [],
-  walletWithdrawals = [],
-  manualWalletTxs = [],
+  orders: rawOrders,
+  walletTransactions: rawWalletTransactions,
+  walletTopups: rawWalletTopups = [],
+  walletWithdrawals: rawWalletWithdrawals = [],
+  manualWalletTxs: rawManualWalletTxs = [],
   adminEmail = 'admin',
   onRefresh,
   onLog,
   showToast,
 }) => {
+  const orders = useMemo(() => safeArray<MarketplaceOrder>(rawOrders), [rawOrders]);
+  const walletTransactions = useMemo(
+    () => safeArray<WalletTransaction>(rawWalletTransactions),
+    [rawWalletTransactions],
+  );
+  const walletTopups = useMemo(
+    () => safeArray<WalletTopupRequest>(rawWalletTopups),
+    [rawWalletTopups],
+  );
+  const walletWithdrawals = useMemo(
+    () => safeArray<WalletWithdrawalRequest>(rawWalletWithdrawals),
+    [rawWalletWithdrawals],
+  );
+  const manualWalletTxs = useMemo(
+    () => safeArray<ManualWalletTransaction>(rawManualWalletTxs),
+    [rawManualWalletTxs],
+  );
   const { ap } = useMarketplace();
   const [activeSubTab, setActiveSubTab] = useState<'topups' | 'withdrawals' | 'ledger'>('topups');
   const [search, setSearch] = useState('');
@@ -1961,7 +1983,7 @@ export const PaymentsTransactionsPanel: React.FC<{
         id: o.id,
         orderRef: o.tid || o.paymentTid || o.id,
         customer: o.buyerName || o.buyerEmail || o.buyerId,
-        method: o.paymentMethod.replace(/_/g, ' '),
+        method: String(o.paymentMethod || 'cod').replace(/_/g, ' '),
         amount: Number(o.grandTotal) || 0,
         status:
           o.paymentStatus === 'paid'
@@ -1988,7 +2010,7 @@ export const PaymentsTransactionsPanel: React.FC<{
         id: t.id,
         orderRef: t.referenceId || 'Wallet',
         customer: t.userId,
-        method: (t.paymentMethod || t.type).replace(/_/g, ' '),
+        method: String(t.paymentMethod || t.type || '').replace(/_/g, ' '),
         amount: Number(t.amountPKR) || 0,
         status: t.status === 'completed' ? 'successful' : t.status === 'failed' ? 'failed' : 'pending',
         source: `Wallet Legacy (${t.type})`,

@@ -7,6 +7,7 @@ import { ProductVisual } from './VisualAssets';
 import { VerifiedBadge } from './VerifiedBadge';
 import { getMainProductImage } from '../lib/productImages';
 import { getFulfillmentBadgeMeta } from '../lib/fulfillment';
+import { safeArray } from '../lib/safeArrays';
 
 export const QuickViewModal: React.FC = () => {
   const { quickViewProduct, sellers, setQuickViewProduct, currency, addToCart, navigate, t, fbaEnabled } = useMarketplace();
@@ -19,7 +20,8 @@ export const QuickViewModal: React.FC = () => {
 
   if (!quickViewProduct) return null;
 
-  const activeVariant = selectedVariant || quickViewProduct.variants?.[0] || '';
+  const productVariants = safeArray<string>(quickViewProduct.variants);
+  const activeVariant = selectedVariant || productVariants[0] || '';
   const disc = discountPercent(quickViewProduct.price, quickViewProduct.previousPrice);
   const fulfillmentBadge = getFulfillmentBadgeMeta(quickViewProduct.fulfillmentMode, fbaEnabled, websiteName);
 
@@ -54,7 +56,7 @@ export const QuickViewModal: React.FC = () => {
         <div className="p-6 flex flex-col">
           <div className="text-xs font-medium text-[#0B5ED7] mb-1 flex items-center gap-1 flex-wrap">
             <span>{quickViewProduct.categoryName || 'Products'} · {quickViewProduct.sellerName || `${websiteName} Store`}</span>
-            {sellers.find((s) => s.sellerId === quickViewProduct.sellerId)?.status === 'approved' && (
+            {safeArray(sellers).find((s) => s.sellerId === quickViewProduct.sellerId)?.status === 'approved' && (
               <VerifiedBadge size="sm" />
             )}
             <span className={`ml-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${fulfillmentBadge.className}`}>
@@ -93,11 +95,11 @@ export const QuickViewModal: React.FC = () => {
 
           <p className="text-sm text-slate-600 line-clamp-3 mb-4">{quickViewProduct.description}</p>
 
-          {quickViewProduct.variants && quickViewProduct.variants.length > 0 && (
+          {productVariants.length > 0 && (
             <div className="mb-4">
               <div className="text-xs font-semibold text-slate-700 mb-1.5">Options</div>
               <div className="flex flex-wrap gap-1.5">
-                {quickViewProduct.variants.map((v) => (
+                {productVariants.map((v) => (
                   <button
                     key={v}
                     onClick={() => setSelectedVariant(v)}

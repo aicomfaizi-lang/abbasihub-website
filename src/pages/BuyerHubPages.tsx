@@ -26,6 +26,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  Megaphone,
   MessageSquare,
   PackageSearch,
   RotateCcw,
@@ -65,6 +66,7 @@ import {
 import { ProductCard } from '../components/ProductCard';
 import { ProductVisual } from '../components/VisualAssets';
 import { SellerChatBox } from '../components/SellerChatBox';
+import { BuyerMyRequestsSection } from '../components/BuyerMyRequestsSection';
 import { OrderStatusTimeline } from '../components/OrderStatusTimeline';
 import { isDemoOrderRecord } from '../data/demoCatalog';
 import { mergeDisplayOrders, mergeDisplaySellerOrders } from '../lib/demoModeHelpers';
@@ -81,6 +83,7 @@ import {
 } from '../lib/manualPayments';
 import { getFulfillmentWalletPolicy } from '../lib/fulfillment';
 import { getCheckoutPaymentOptions } from '../lib/paymentConfig';
+import { safeArray } from '../lib/safeArrays';
 
 export const AccountPage: React.FC = () => {
   const {
@@ -110,6 +113,7 @@ export const AccountPage: React.FC = () => {
     demoOrders,
     demoSellerOrders,
     demoSessionOrders,
+    recalculateSellerBadge,
   } = useMarketplace();
   const { config } = useSiteConfig();
   const [addressesCount, setAddressesCount] = useState(0);
@@ -148,7 +152,7 @@ export const AccountPage: React.FC = () => {
     setConfirmingOrderId(order.id);
     try {
       const nowIso = new Date().toISOString();
-      const shippedSOs = relatedSOs.filter(
+      const shippedSOs = safeArray(relatedSOs).filter(
         (so) =>
           so.fulfillmentStatus === 'shipped' ||
           so.fulfillmentStatus === 'out_for_delivery',
@@ -243,6 +247,9 @@ export const AccountPage: React.FC = () => {
       }
 
       if (shippedSOs.length > 0) {
+        for (const so of shippedSOs) {
+          void recalculateSellerBadge(so.sellerId);
+        }
         setSellerOrders((prev) =>
           prev.map((so) =>
             shippedIds.has(so.id)
@@ -488,8 +495,8 @@ export const AccountPage: React.FC = () => {
     }
     const id = `DSP-${Date.now()}`;
     const now = new Date().toISOString();
-    const matchedOrder = orders.find((o) => o.id === disputeOrderId);
-    const firstItem = matchedOrder?.items?.[0];
+    const matchedOrder = safeArray(orders).find((o) => o.id === disputeOrderId);
+    const firstItem = safeArray(matchedOrder?.items)[0];
     const record: DisputeRecord = {
       id,
       orderId: disputeOrderId,
@@ -544,6 +551,7 @@ export const AccountPage: React.FC = () => {
         createdAt: new Date().toISOString(),
       };
       await setDoc(doc(db, 'reviews', id), rev);
+      void recalculateSellerBadge(reviewTarget.item.sellerId);
       setReviewTarget(null);
       setReviewComment('');
       setReviewRating(5);
@@ -606,6 +614,7 @@ export const AccountPage: React.FC = () => {
     notifications: 'Notifications',
     wishlist: 'Wishlist',
     messages: 'Messages',
+    'my-requests': 'My Requests',
   };
 
   const displayedOrdersCount = mergeDisplayOrders(
@@ -637,6 +646,13 @@ export const AccountPage: React.FC = () => {
       subtitle: 'Wallet balance, add money & transactions',
       icon: Wallet,
       onClick: () => openSubSection('wallet'),
+    },
+    {
+      id: 'my-requests',
+      title: 'My Requests',
+      subtitle: 'Your "I Want This" posts & seller offers',
+      icon: Megaphone,
+      onClick: () => openSubSection('my-requests'),
     },
     {
       id: 'profile',
@@ -883,8 +899,8 @@ export const AccountPage: React.FC = () => {
 
       {/* SECTION 4: My Orders with Live 6-Stage Tracking, Delivered Item Reviews & 7-Day Returns */}
       {activeSection === 'orders' && (() => {
-        const displayedOrders = mergeDisplayOrders(orders, demoOrders, demoSessionOrders, demoMode);
-        const displayedSellerOrders = mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode);
+        const displayedOrders = safeArray(mergeDisplayOrders(orders, demoOrders, demoSessionOrders, demoMode));
+        const displayedSellerOrders = safeArray(mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode));
         return (
       <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
@@ -953,7 +969,7 @@ export const AccountPage: React.FC = () => {
                       <div className="text-xs text-slate-500">
                         {o.createdAt ? new Date(o.createdAt).toLocaleDateString() : ''} ·{' '}
                         {o.city}{o.country ? `, ${o.country}` : ''} ·{' '}
-                        <span className="uppercase">{o.paymentMethod.replace(/_/g, ' ')}</span>
+                        <span className="uppercase">{String(o.paymentMethod || 'cod').replace(/_/g, ' ')}</span>
                         {(o.tid || o.paymentTid) && (
                           <>
                             {' '}· <span className="font-mono">TID: {o.tid || o.paymentTid}</span>
@@ -1003,9 +1019,9 @@ export const AccountPage: React.FC = () => {
                   </div>
 
                   {/* Ordered Items + Post-Delivery 1-5 Star Review */}
-                  {o.items && o.items.length > 0 && (
+                  {safeArray(o.items).length > 0 && (
                     <div className="space-y-2">
-                      {o.items.map((item) => {
+                      {safeArray(o.items).map((item) => {
                         const existingRev = myReviews.find(
                           (r) =>
                             r.productId === item.productId &&
@@ -1235,9 +1251,9 @@ export const AccountPage: React.FC = () => {
               className="h-10 px-3 rounded-lg border border-slate-200 text-sm bg-white"
             >
               <option value="">Select Order...</option>
-              {orders.map((o) => (
+              {safeArray(orders).map((o) => (
                 <option key={o.id} value={o.id}>
-                  {o.id} — {formatPrice(o.grandTotal, currency)} ({getOrderStatusLabel(getEffectiveOrderStatus(o, sellerOrders.filter((so) => so.orderId === o.id)))})
+                  {o.id} — {formatPrice(o.grandTotal, currency)} ({getOrderStatusLabel(getEffectiveOrderStatus(o, safeArray(sellerOrders).filter((so) => so.orderId === o.id)))})
                 </option>
               ))}
             </select>
@@ -1258,6 +1274,7 @@ export const AccountPage: React.FC = () => {
 
       {/* SECTION 3: Wishlist / Saved Items */}
       {activeSection === 'wishlist' && <BuyerWishlistSection />}
+      {activeSection === 'my-requests' && <BuyerMyRequestsSection />}
 
       {/* SECTION 5: Buyer Chat History */}
       {activeSection === 'messages' && (
@@ -1266,13 +1283,13 @@ export const AccountPage: React.FC = () => {
           <MessageSquare className="w-4 h-4 text-[#0B5ED7]" />
           My Messages ({chats.length})
         </div>
-        {chats.length === 0 ? (
+        {safeArray(chats).length === 0 ? (
           <div className="p-6 text-center text-sm text-slate-500">
             No conversations yet. Visit any seller store and click &quot;Chat Here&quot; to start chatting.
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {chats.map((c) => (
+            {safeArray(chats).map((c) => (
               <button
                 key={c.id}
                 type="button"
@@ -1367,7 +1384,7 @@ export const AccountPage: React.FC = () => {
               </button>
             </div>
             <div className="divide-y divide-slate-100">
-              {availablePaymentOptions.map((opt) => (
+              {safeArray(availablePaymentOptions).map((opt) => (
                 <div key={opt.id} className="p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="font-semibold text-sm text-slate-900">{opt.label}</div>
@@ -1389,13 +1406,13 @@ export const AccountPage: React.FC = () => {
             </div>
           </div>
 
-          {manualAccountMethods.length > 0 && (
+          {safeArray(manualAccountMethods).length > 0 && (
             <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
               <div className="p-4 border-b border-slate-100 font-display font-bold text-base text-slate-900">
                 Verified Merchant Accounts
               </div>
               <div className="divide-y divide-slate-100">
-                {manualAccountMethods.map((method) => (
+                {safeArray(manualAccountMethods).map((method) => (
                   <div key={method.id} className="p-4 space-y-1 text-xs">
                     <div className="font-bold text-sm text-slate-900">
                       {method.label}{method.bankName ? ` — ${method.bankName}` : ''}
@@ -1461,13 +1478,13 @@ export const AccountPage: React.FC = () => {
                 </span>
               )}
             </div>
-            {notificationsList.length === 0 ? (
+            {safeArray(notificationsList).length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 No notifications yet. Order updates, refunds, and wallet alerts will appear here.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {notificationsList.map((n) => (
+                {safeArray(notificationsList).map((n) => (
                   <div
                     key={n.id}
                     className={`p-4 flex items-start justify-between gap-3 ${
@@ -1608,8 +1625,8 @@ export const AccountPage: React.FC = () => {
                   </ul>
                 </div>
 
-                {!firebaseUser.providerData.some((p) => p.providerId === 'google.com') &&
-                  firebaseUser.providerData.some((p) => p.providerId === 'password') && (
+                {!safeArray(firebaseUser.providerData).some((p) => p.providerId === 'google.com') &&
+                  safeArray(firebaseUser.providerData).some((p) => p.providerId === 'password') && (
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
                         Confirm Your Password
@@ -1658,8 +1675,8 @@ export const AccountPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       const needsPassword =
-                        !firebaseUser.providerData.some((p) => p.providerId === 'google.com') &&
-                        firebaseUser.providerData.some((p) => p.providerId === 'password');
+                        !safeArray(firebaseUser.providerData).some((p) => p.providerId === 'google.com') &&
+                        safeArray(firebaseUser.providerData).some((p) => p.providerId === 'password');
                       if (needsPassword && !deletePassword.trim()) {
                         setDeleteError('Please enter your account password to continue.');
                         return;
@@ -1754,7 +1771,8 @@ export const AccountPage: React.FC = () => {
 
 export const WishlistPage: React.FC = () => {
   const { wishlist, products, navigate } = useMarketplace();
-  const saved = products.filter((p) => wishlist.includes(p.id));
+  const safeWishlist = safeArray<string>(wishlist);
+  const saved = safeArray(products).filter((p) => safeWishlist.includes(p.id));
 
   return (
     <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -1780,7 +1798,8 @@ export const WishlistPage: React.FC = () => {
 
 export const ComparePage: React.FC = () => {
   const { compareList, products, currency, toggleCompare, clearCompare, addToCart, navigate } = useMarketplace();
-  const items = products.filter((p) => compareList.includes(p.id));
+  const safeCompare = safeArray<string>(compareList);
+  const items = safeArray(products).filter((p) => safeCompare.includes(p.id));
 
   return (
     <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -1849,6 +1868,7 @@ export const TrackOrderPage: React.FC = () => {
     demoSellerOrders,
     demoSessionOrders,
     showToast,
+    recalculateSellerBadge,
   } = useMarketplace();
   const [orderId, setOrderId] = useState('');
   const [orders, setOrders] = useState<MarketplaceOrder[]>([]);
@@ -1950,6 +1970,9 @@ export const TrackOrderPage: React.FC = () => {
 
       if (shippedSOs.length > 0 || shouldUpdateParentOrder) {
         await batch.commit();
+        for (const so of shippedSOs) {
+          void recalculateSellerBadge(so.sellerId);
+        }
       }
       showToast(
         isParentCod
@@ -1993,8 +2016,8 @@ export const TrackOrderPage: React.FC = () => {
     };
   }, [firebaseUser]);
 
-  const displayedOrders = mergeDisplayOrders(orders, demoOrders, demoSessionOrders, demoMode);
-  const displayedSellerOrders = mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode);
+  const displayedOrders = safeArray(mergeDisplayOrders(orders, demoOrders, demoSessionOrders, demoMode));
+  const displayedSellerOrders = safeArray(mergeDisplaySellerOrders(sellerOrders, demoSellerOrders, demoMode));
 
   const trimmedQuery = orderId.trim().toLowerCase();
   const result = trimmedQuery

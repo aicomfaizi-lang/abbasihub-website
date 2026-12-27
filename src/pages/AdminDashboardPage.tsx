@@ -19,6 +19,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  Award,
   BarChart3,
   Bell,
   CheckCircle2,
@@ -65,6 +66,7 @@ import { LANGUAGES, LanguageCode } from '../data/localization';
 import { auth, db } from '../lib/firebase';
 import { uploadSiteLogo } from '../lib/logoUpload';
 import { formatPhoneForDisplay } from '../lib/phoneValidation';
+import { normalizeGeneralSettingsConfig, safeArray } from '../lib/safeArrays';
 import {
   callAdminModerateProduct,
   callAdminProcessPayout,
@@ -134,6 +136,10 @@ import {
   SuperAdminSellersPanel,
   WebsiteControlsCard,
 } from './admin/SuperAdminPanels';
+import { SellerBadgesPanel } from './admin/SellerBadgesPanel';
+import { BuyerRequestsAdminPanel } from './admin/BuyerRequestsAdminPanel';
+import { GroupDealsAdminPanel } from './admin/GroupDealsAdminPanel';
+import { CitySettingsCard } from './admin/CitySettingsCard';
 import { SponsoredCampaignsPanel } from './admin/SponsoredCampaignsPanel';
 import { PaymentSettingsPanel } from './admin/PaymentSettingsPanel';
 import { PaymentMethodsControlPanel } from './admin/PaymentMethodsControlPanel';
@@ -289,6 +295,15 @@ export const AdminDashboardPage: React.FC = () => {
     setDemoMode,
     fbaEnabled,
     setFbaEnabled,
+    cloudinarySettings,
+    saveCloudinarySettings,
+    sellerBadgeConfig,
+    saveSellerBadgeConfig,
+    cityList,
+    saveCityList,
+    setSellerManualBadge,
+    removeSellerManualBadge,
+    reviews: liveMarketplaceReviews,
     demoSellers,
     demoProducts,
     demoOrders,
@@ -354,27 +369,14 @@ export const AdminDashboardPage: React.FC = () => {
   const [commissionRate, setCommissionRate] = useState<number>(10);
   const [defaultDeliveryCharge, setDefaultDeliveryCharge] = useState<number>(250);
   const [freeShippingThreshold, setFreeShippingThreshold] = useState<number>(10000);
-  const [generalSettings, setGeneralSettings] = useState<GeneralSettingsConfig>({
-    siteName: websiteName,
-    tagline: websiteTagline || 'Multi-Vendor Marketplace',
-    logoUrl: config.header.logoImage || '',
-    faviconUrl: config.header.logoImage || '',
-    defaultCurrency: 'PKR',
-    timeZone: 'Asia/Karachi',
-    defaultLanguage: 'en',
-    contactEmail: 'abbaskaghulam04@gmail.com',
-    contactPhone: '',
-    contactAddress: 'Islamabad, Pakistan',
-    taxRatePercent: 0,
-    defaultCommissionRate: 10,
-    commissionType: 'percentage',
-    allowSellerRegistration: true,
-    allowCustomerRegistration: true,
-    maintenanceMode: false,
-    requireEmailVerification: false,
-    maxLoginAttempts: 5,
-    updatedAt: '',
-  });
+  const [generalSettings, setGeneralSettings] = useState<GeneralSettingsConfig>(() =>
+    normalizeGeneralSettingsConfig({
+      siteName: websiteName,
+      tagline: websiteTagline || 'Multi-Vendor Marketplace',
+      logoUrl: config.header.logoImage || '',
+      faviconUrl: config.header.logoImage || '',
+    }),
+  );
 
   // Strict Admin RBAC check: ONLY faiziabbas51214@gmail.com is permitted to open the Admin Panel.
   useEffect(() => {
@@ -662,7 +664,9 @@ export const AdminDashboardPage: React.FC = () => {
         if (typeof data.freeShippingThreshold === 'number') setFreeShippingThreshold(data.freeShippingThreshold);
       }
       if (generalSnap && generalSnap.exists()) {
-        setGeneralSettings((prev) => ({ ...prev, ...(generalSnap.data() as Partial<GeneralSettingsConfig>) }));
+        setGeneralSettings((prev) =>
+          normalizeGeneralSettingsConfig(generalSnap.data(), prev),
+        );
       }
     } finally {
       setDataLoading(false);
@@ -932,13 +936,23 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Compute pending item IDs per menu for all 8 required badge menus
   const pendingIdsByMenu = useMemo<Record<BadgeMenuId, string[]>>(() => {
-    const baseSellerRequestIds = requests
+    const safeRequests = safeArray(requests);
+    const safeSellers = safeArray(sellers);
+    const safeAdminProducts = safeArray(adminProducts);
+    const safeOrders = safeArray(orders);
+    const safeDisputes = safeArray(disputes);
+    const safeWalletTopups = safeArray(walletTopups);
+    const safeWalletWithdrawals = safeArray(walletWithdrawals);
+    const safeWalletTransactions = safeArray(walletTransactions);
+    const safePayouts = safeArray(payouts);
+
+    const baseSellerRequestIds = safeRequests
       .filter((r) => r.status === 'pending')
       .map((r) => r.id);
-    const extraSellerNotifIds = unreadNewSellerNotifs
+    const extraSellerNotifIds = safeArray(unreadNewSellerNotifs)
       .filter(
         (n) =>
-          !requests.some(
+          !safeRequests.some(
             (r) =>
               r.status === 'pending' &&
               ((n.recipientId && r.uid === n.recipientId) ||
@@ -948,11 +962,11 @@ export const AdminDashboardPage: React.FC = () => {
       .map((n) => `notif-${n.id}`);
     const sellerRequestIds = [...baseSellerRequestIds, ...extraSellerNotifIds];
 
-    const sellerIds = sellers
+    const sellerIds = safeSellers
       .filter((s) => s.status === 'pending' || s.status === 'suspended')
       .map((s) => s.sellerId || s.slug || s.storeName);
 
-    const moderationIds = adminProducts
+    const moderationIds = safeAdminProducts
       .filter((p) => {
         const mod = String(p.moderationStatus || '').toLowerCase();
         const st = String(p.status || '').toLowerCase();
@@ -966,7 +980,7 @@ export const AdminDashboardPage: React.FC = () => {
       })
       .map((p) => p.id);
 
-    const orderIds = orders
+    const orderIds = safeOrders
       .filter((o) => {
         const st = String(o.orderStatus || '').toLowerCase();
         const ps = String(o.paymentStatus || '').toLowerCase();
@@ -974,7 +988,7 @@ export const AdminDashboardPage: React.FC = () => {
       })
       .map((o) => o.id);
 
-    const returnIds = disputes
+    const returnIds = safeDisputes
       .filter(
         (d) =>
           (d.type === 'return' || d.type === 'refund') &&
@@ -982,7 +996,7 @@ export const AdminDashboardPage: React.FC = () => {
       )
       .map((d) => d.id);
 
-    const disputeIds = disputes
+    const disputeIds = safeDisputes
       .filter((d) => {
         const st = String(d.status || '').toLowerCase();
         return st === 'open' || st === 'pending';
@@ -990,9 +1004,9 @@ export const AdminDashboardPage: React.FC = () => {
       .map((d) => d.id);
 
     const paymentIds = [
-      ...walletTopups.filter((t) => t.status === 'pending').map((t) => `topup-${t.id}`),
-      ...walletWithdrawals.filter((w) => w.status === 'pending').map((w) => `wdr-${w.id}`),
-      ...walletTransactions
+      ...safeWalletTopups.filter((t) => t.status === 'pending').map((t) => `topup-${t.id}`),
+      ...safeWalletWithdrawals.filter((w) => w.status === 'pending').map((w) => `wdr-${w.id}`),
+      ...safeWalletTransactions
         .filter((t) => {
           const legacy = String((t as WalletTransaction & { wallet_topup_status?: string }).wallet_topup_status || '').toLowerCase();
           return (t.type === 'topup' && t.status === 'pending') || legacy === 'pending';
@@ -1000,7 +1014,7 @@ export const AdminDashboardPage: React.FC = () => {
         .map((t) => t.id),
     ];
 
-    const payoutIds = payouts
+    const payoutIds = safePayouts
       .filter((p) => {
         const legacy = String((p as PayoutRequest & { payout_status?: string }).payout_status || '').toLowerCase();
         return p.status === 'pending' || legacy === 'pending';
@@ -1589,6 +1603,40 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const handleRemoveProductVideo = async (product: Product) => {
+    if (isDemoProductRecord(product)) {
+      showToast('Demo products belong to demoProducts and cannot be modified here.', 'info');
+      return;
+    }
+    const now = new Date().toISOString();
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        videoLink: '',
+        videoPlatform: '',
+        uploadedVideoUrl: '',
+        updatedAt: now,
+      });
+      void recordLog(
+        'product_video_removed',
+        'moderation',
+        'product',
+        product.id,
+        `Removed video link/upload from product "${product.title}"`,
+      );
+      setAdminProducts((prev) =>
+        prev.map((p) =>
+          p.id === product.id
+            ? { ...p, videoLink: '', videoPlatform: '', uploadedVideoUrl: '', updatedAt: now }
+            : p,
+        ),
+      );
+      showToast(`Video removed from "${product.title}".`, 'success');
+      void refreshCatalog();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove product video.', 'error');
+    }
+  };
+
   // ---------------- COMMISSION, PAYOUT & SETTINGS ACTIONS ----------------
   const handleSaveMarketplaceSettings = async () => {
     const now = new Date().toISOString();
@@ -1618,7 +1666,10 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleSaveGeneralSettings = async (next: GeneralSettingsConfig) => {
     const now = new Date().toISOString();
-    const payload: GeneralSettingsConfig = { ...next, updatedAt: now };
+    const payload: GeneralSettingsConfig = normalizeGeneralSettingsConfig({
+      ...next,
+      updatedAt: now,
+    });
     try {
       await setDoc(doc(db, 'config', 'generalSettings'), payload, { merge: true });
       await setDoc(
@@ -2064,8 +2115,9 @@ export const AdminDashboardPage: React.FC = () => {
     );
   }
 
+  const safeRequests = safeArray(requests);
   const filteredRequests = sortSellerRequestsPendingFirst(
-    requests.filter((r) => {
+    safeRequests.filter((r) => {
       if (reqFilter !== 'all' && r.status !== reqFilter) return false;
       const q = reqSearch.trim().toLowerCase();
       if (!q) return true;
@@ -2081,13 +2133,13 @@ export const AdminDashboardPage: React.FC = () => {
   const reqTotalPages = Math.max(1, Math.ceil(filteredRequests.length / reqPageSize));
   const pagedRequests = filteredRequests.slice((reqPage - 1) * reqPageSize, reqPage * reqPageSize);
   const reqStatusCounts = {
-    all: requests.length,
-    pending: requests.filter((r) => r.status === 'pending').length,
-    approved: requests.filter((r) => r.status === 'approved').length,
-    rejected: requests.filter((r) => r.status === 'rejected').length,
+    all: safeRequests.length,
+    pending: safeRequests.filter((r) => r.status === 'pending').length,
+    approved: safeRequests.filter((r) => r.status === 'approved').length,
+    rejected: safeRequests.filter((r) => r.status === 'rejected').length,
   };
-  const openTicketsCount = supportTickets.filter((t) => t.status === 'open' || t.status === 'in_progress').length;
-  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const openTicketsCount = safeArray(supportTickets).filter((t) => t.status === 'open' || t.status === 'in_progress').length;
+  const unreadNotifCount = safeArray(notifications).filter((n) => !n.read).length;
 
   const allNavItems: Array<{
     id: AdminTab;
@@ -2098,6 +2150,9 @@ export const AdminDashboardPage: React.FC = () => {
     { id: 'dashboard', label: ap.adminDashboard, icon: LayoutDashboard },
     { id: 'seller-requests', label: ap.sellerRequests, badge: unseenCountsByMenu['seller-requests'] || undefined, icon: UserCheck },
     { id: 'sellers', label: ap.sellerManagement, badge: unseenCountsByMenu.sellers || undefined, icon: Store },
+    { id: 'seller-badges', label: 'Seller Badges', icon: Award },
+    { id: 'buyer-requests', label: 'Buyer Requests', icon: Megaphone },
+    { id: 'group-deals', label: 'Group Deals', icon: Users },
     { id: 'customers', label: 'Customer Management', icon: Users },
     { id: 'products', label: 'Product Management', icon: Package },
     { id: 'moderation', label: ap.productModeration, badge: unseenCountsByMenu.moderation || undefined, icon: ShieldAlert },
@@ -2724,6 +2779,45 @@ export const AdminDashboardPage: React.FC = () => {
           />
         )}
 
+        {/* ==================== 3B. SELLER BADGES ==================== */}
+        {tab === 'seller-badges' && (
+          <SellerBadgesPanel
+            badgeConfig={sellerBadgeConfig}
+            sellers={displayedSellers}
+            sellerOrders={sellerOrders}
+            reviews={liveMarketplaceReviews}
+            onSaveConfig={saveSellerBadgeConfig}
+            onAssignManualBadge={async (sellerId, level) => {
+              await setSellerManualBadge(sellerId, level);
+              setSellers((prev) =>
+                prev.map((s) =>
+                  s.sellerId === sellerId
+                    ? { ...s, badgeOverrideLevel: level, badgeLevel: level }
+                    : s,
+                ),
+              );
+            }}
+            onRemoveManualBadge={async (sellerId) => {
+              await removeSellerManualBadge(sellerId);
+              setSellers((prev) =>
+                prev.map((s) =>
+                  s.sellerId === sellerId ? { ...s, badgeOverrideLevel: null } : s,
+                ),
+              );
+            }}
+          />
+        )}
+
+        {/* ==================== 3C. BUYER REQUESTS ==================== */}
+        {tab === 'buyer-requests' && (
+          <BuyerRequestsAdminPanel adminEmail={firebaseUser?.email || undefined} />
+        )}
+
+        {/* ==================== 3D. GROUP DEALS ==================== */}
+        {tab === 'group-deals' && (
+          <GroupDealsAdminPanel adminEmail={firebaseUser?.email || undefined} />
+        )}
+
         {/* ==================== 4. CUSTOMER MANAGEMENT ==================== */}
         {tab === 'customers' && (
           <CustomerManagementPanel
@@ -2761,6 +2855,7 @@ export const AdminDashboardPage: React.FC = () => {
             loading={dataLoading}
             onRefresh={() => void loadAllAdminData()}
             onModerateProduct={handleModerateProduct}
+            onRemoveProductVideo={handleRemoveProductVideo}
           />
         )}
 
@@ -3119,19 +3214,28 @@ export const AdminDashboardPage: React.FC = () => {
 
         {/* ==================== 21. GENERAL SETTINGS ==================== */}
         {tab === 'general-settings' && (
-          <GeneralSettingsPanel
-            settings={generalSettings}
-            onSaveSettings={handleSaveGeneralSettings}
-            adminEmail={firebaseUser.email || ''}
-            onLog={(action, targetType, targetId, details) =>
-              recordLog(action, 'general-settings', targetType, targetId, details)
-            }
-            showToast={showToast}
-            onResetAllData={handleResetAllMarketplaceData}
-            fbaEnabled={fbaEnabled}
-            togglingFba={togglingFba}
-            onToggleFba={handleToggleFba}
-          />
+          <div className="space-y-6">
+            <GeneralSettingsPanel
+              settings={generalSettings}
+              onSaveSettings={handleSaveGeneralSettings}
+              adminEmail={firebaseUser.email || ''}
+              onLog={(action, targetType, targetId, details) =>
+                recordLog(action, 'general-settings', targetType, targetId, details)
+              }
+              showToast={showToast}
+              onResetAllData={handleResetAllMarketplaceData}
+              fbaEnabled={fbaEnabled}
+              togglingFba={togglingFba}
+              onToggleFba={handleToggleFba}
+              cloudinarySettings={cloudinarySettings}
+              onSaveCloudinarySettings={saveCloudinarySettings}
+            />
+            <CitySettingsCard
+              cities={safeArray<string>(cityList)}
+              onSaveCities={saveCityList}
+              showToast={showToast}
+            />
+          </div>
         )}
 
         {/* ==================== APPEARANCE > BANNER SETTINGS ==================== */}

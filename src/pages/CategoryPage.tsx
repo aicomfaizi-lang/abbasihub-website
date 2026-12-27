@@ -1,18 +1,27 @@
 import React, { useMemo, useState } from 'react';
-import { Filter, SlidersHorizontal, Star, X } from 'lucide-react';
+import { Filter, MapPin, SlidersHorizontal, Star, X } from 'lucide-react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { ProductCard } from '../components/ProductCard';
+import { sortProductsWithPremiumFirst } from '../lib/sellerBadges';
+import { partitionByBuyerLocation } from '../lib/nearbyBazaar';
+import { safeArray } from '../lib/safeArrays';
 
 export const CategoryPage: React.FC = () => {
   const {
     categories,
     products,
+    sellers,
     selectedCategoryId,
     searchQuery,
     setSearchQuery,
     navigate,
     t,
     translateCat,
+    getSellerBadgeInfo,
+    selectedCountry,
+    selectedCity,
+    onlyMyCity,
+    setOnlyMyCity,
   } = useMarketplace();
 
   const [selectedBrand, setSelectedBrand] = useState<string>('all');
@@ -22,11 +31,16 @@ export const CategoryPage: React.FC = () => {
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'rating'>('featured');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
+  const safeCategories = useMemo(() => safeArray(categories), [categories]);
+  const safeProducts = useMemo(() => safeArray(products), [products]);
+  const safeSellers = useMemo(() => safeArray(sellers), [sellers]);
+
   const activeCategories = useMemo(
-    () => categories.filter((c) => c.active !== false),
-    [categories],
+    () => safeCategories.filter((c) => c.active !== false),
+    [safeCategories],
   );
-  const currentCategory = categories.find((c) => c.id === selectedCategoryId);
+  const currentCategory = safeCategories.find((c) => c.id === selectedCategoryId);
+  const currentSubcategories = safeArray<string>(currentCategory?.subcategories);
 
   const pageTitle =
     selectedCategoryId === 'deals'
@@ -42,13 +56,13 @@ export const CategoryPage: React.FC = () => {
       : t.allCategories;
 
   const brands = useMemo(
-    () => Array.from(new Set(products.map((p) => (p.brand || '').trim()).filter(Boolean))).sort(),
-    [products],
+    () => Array.from(new Set(safeProducts.map((p) => (p.brand || '').trim()).filter(Boolean))).sort(),
+    [safeProducts],
   );
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    let list = products.filter((p) => {
+    let list = safeProducts.filter((p) => {
       if (selectedCategoryId === 'deals' && !p.isDeal && (!p.previousPrice || p.previousPrice <= p.price)) {
         return false;
       }
@@ -74,11 +88,34 @@ export const CategoryPage: React.FC = () => {
       return true;
     });
 
-    if (sortBy === 'price-asc') list = [...list].sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
-    if (sortBy === 'price-desc') list = [...list].sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
-    if (sortBy === 'rating') list = [...list].sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0));
-    return list;
-  }, [inStockOnly, maxPrice, minRating, products, searchQuery, selectedBrand, selectedCategoryId, sortBy]);
+    if (sortBy === 'price-asc') return [...list].sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+    if (sortBy === 'price-desc') return [...list].sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
+    if (sortBy === 'rating') return [...list].sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0));
+    // Default/featured & search: show Level 4 Premium Seller products first
+    return sortProductsWithPremiumFirst(list, (sellerId) => getSellerBadgeInfo(sellerId).level);
+  }, [getSellerBadgeInfo, inStockOnly, maxPrice, minRating, safeProducts, searchQuery, selectedBrand, selectedCategoryId, sortBy]);
+
+  const sellerLocationMap = useMemo(() => {
+    const map = new Map<string, { city?: string; country?: string }>();
+    for (const s of safeSellers) {
+      map.set(s.sellerId, { city: s.city, country: s.country });
+    }
+    return map;
+  }, [safeSellers]);
+
+  const cityPartition = useMemo(
+    () =>
+      partitionByBuyerLocation(
+        filtered,
+        (p) => sellerLocationMap.get(p.sellerId),
+        selectedCountry,
+        selectedCity,
+        onlyMyCity,
+      ),
+    [filtered, onlyMyCity, selectedCity, selectedCountry, sellerLocationMap],
+  );
+
+  const totalVisibleCount = cityPartition.sameCity.length + cityPartition.otherCities.length;
 
   const resetFilters = () => {
     setSelectedBrand('all');
@@ -193,9 +230,9 @@ export const CategoryPage: React.FC = () => {
             <span>{pageTitle}</span>
           </div>
           <h1 className="font-display font-extrabold text-2xl sm:text-3xl">{pageTitle}</h1>
-          {currentCategory && currentCategory.subcategories.length > 0 && (
+          {currentCategory && currentSubcategories.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-3">
-              {currentCategory.subcategories.map((sub) => (
+              {currentSubcategories.map((sub) => (
                 <button
                   key={sub}
                   onClick={() => setSearchQuery(sub)}
@@ -233,10 +270,24 @@ export const CategoryPage: React.FC = () => {
               {t.filters}
             </button>
             <div className="text-xs text-slate-500 hidden sm:block">
-              <strong className="text-slate-900 tabular-nums">{filtered.length}</strong> {t.productsFound}
+              <strong className="text-slate-900 tabular-nums">{totalVisibleCount}</strong> {t.productsFound}
               {searchQuery ? ` · "${searchQuery}"` : ''}
             </div>
-            <div className="flex items-center gap-2 ms-auto">
+            <div className="flex items-center gap-2 ms-auto flex-wrap">
+              {cityPartition.hasActiveCityFilter && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyMyCity(!onlyMyCity)}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                    onlyMyCity
+                      ? 'bg-[#0B5ED7] border-[#0B5ED7] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-[#0B5ED7]'
+                  }`}
+                >
+                  <MapPin className="w-3 h-3" />
+                  My City Only
+                </button>
+              )}
               <span className="text-xs text-slate-500">{t.sortLabel}:</span>
               <select
                 value={sortBy}
@@ -251,30 +302,61 @@ export const CategoryPage: React.FC = () => {
             </div>
           </div>
 
-          {filtered.length === 0 ? (
+          {totalVisibleCount === 0 ? (
             <div className="bg-white rounded-xl border border-slate-200 p-12 text-center">
               <p className="text-slate-800 font-display font-bold text-base mb-2">
-                {products.length === 0 ? 'No Products Yet' : 'No matching products found'}
+                {safeProducts.length === 0 ? 'No Products Yet' : 'No matching products found'}
               </p>
               <p className="text-sm text-slate-500 mb-4">
-                {products.length === 0
+                {safeProducts.length === 0
                   ? 'Real products published by approved sellers will appear here automatically.'
-                  : 'Try clearing your filters or searching for another keyword.'}
+                  : onlyMyCity
+                    ? `No products found in ${selectedCity || selectedCountry}. Try turning off "My City Only".`
+                    : 'Try clearing your filters or searching for another keyword.'}
               </p>
-              {products.length > 0 && (
-                <button
-                  onClick={resetFilters}
-                  className="px-5 py-2 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] cursor-pointer"
-                >
-                  Reset Filters
-                </button>
+              {safeProducts.length > 0 && (
+                <div className="flex items-center justify-center gap-2">
+                  {onlyMyCity && (
+                    <button
+                      onClick={() => setOnlyMyCity(false)}
+                      className="px-4 py-2 rounded-lg border border-[#0B5ED7] text-[#0B5ED7] text-sm font-semibold hover:bg-blue-50 cursor-pointer"
+                    >
+                      Show All Locations
+                    </button>
+                  )}
+                  <button
+                    onClick={resetFilters}
+                    className="px-5 py-2 rounded-lg bg-[#0B5ED7] text-white text-sm font-semibold hover:bg-[#094BB0] cursor-pointer"
+                  >
+                    Reset Filters
+                  </button>
+                </div>
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
-              {filtered.map((p) => (
-                <ProductCard key={p.id} product={p} />
-              ))}
+            <div className="space-y-8">
+              {cityPartition.sameCity.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                  {cityPartition.sameCity.map((p) => (
+                    <ProductCard key={p.id} product={p} />
+                  ))}
+                </div>
+              )}
+              {cityPartition.hasActiveCityFilter && cityPartition.otherCities.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-200">
+                    <MapPin className="w-4 h-4 text-slate-400" />
+                    <h2 className="font-display font-bold text-base text-slate-900">
+                      From Other Cities
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                    {cityPartition.otherCities.map((p) => (
+                      <ProductCard key={p.id} product={p} />
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

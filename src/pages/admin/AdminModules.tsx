@@ -24,6 +24,7 @@ import {
   SellerStore,
   UserProfile,
 } from '../../types/marketplace';
+import { safeArray } from '../../lib/safeArrays';
 
 export type AdminSection =
   | 'dashboard'
@@ -99,6 +100,15 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
     onSeedCatalog,
     showToast,
   } = props;
+  const safeSellers = safeArray(sellers);
+  const safeProducts = safeArray(products);
+  const safeOrders = safeArray(orders);
+  const safeSellerOrders = safeArray(sellerOrders);
+  const safeCustomers = safeArray(customers);
+  const safeCategories = safeArray(categories);
+  const safePayouts = safeArray(payouts);
+  const safeDisputes = safeArray(disputes);
+  const safeReviews = safeArray(reviews);
 
   const { websiteName } = useSiteConfig();
   const q = searchQuery.trim().toLowerCase();
@@ -110,7 +120,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
   const [newProdTitle, setNewProdTitle] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdStock, setNewProdStock] = useState('20');
-  const [newProdCat, setNewProdCat] = useState(categories[0]?.id || 'electronics');
+  const [newProdCat, setNewProdCat] = useState(safeCategories[0]?.id || 'electronics');
 
   const cardCls =
     'bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden';
@@ -176,12 +186,12 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
   };
 
   if (section === 'sellers') {
-    const filtered = sellers.filter(
+    const filtered = safeSellers.filter(
       (s) =>
         !q ||
-        s.storeName.toLowerCase().includes(q) ||
-        s.city.toLowerCase().includes(q) ||
-        s.status.toLowerCase().includes(q),
+        (s.storeName || '').toLowerCase().includes(q) ||
+        (s.city || '').toLowerCase().includes(q) ||
+        (s.status || '').toLowerCase().includes(q),
     );
     return (
       <div className="space-y-4">
@@ -272,13 +282,13 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
   }
 
   if (section === 'products') {
-    const filtered = products.filter(
+    const filtered = safeProducts.filter(
       (p) =>
         !q ||
-        p.title.toLowerCase().includes(q) ||
-        p.brand.toLowerCase().includes(q) ||
-        p.sellerName.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q),
+        (p.title || '').toLowerCase().includes(q) ||
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.sellerName || '').toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q),
     );
     return (
       <div className="space-y-4">
@@ -313,7 +323,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
             onChange={(e) => setNewProdCat(e.target.value)}
             className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs outline-none"
           >
-            {categories.map((c) => (
+            {safeCategories.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
           </select>
@@ -354,7 +364,14 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filtered.map((p) => (
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+                      No items yet
+                    </td>
+                  </tr>
+                ) : (
+                filtered.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className={`${tdCls} font-semibold text-slate-900 dark:text-white`}>{p.title}</td>
                     <td className={`${tdCls} font-mono text-xs`}>{p.sku}</td>
@@ -374,7 +391,8 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
                       </button>
                     </td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>
@@ -384,12 +402,12 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
   }
 
   if (section === 'orders') {
-    const filtered = orders.filter(
+    const filtered = safeOrders.filter(
       (o) =>
         !q ||
-        o.id.toLowerCase().includes(q) ||
-        o.buyerName.toLowerCase().includes(q) ||
-        o.city.toLowerCase().includes(q),
+        (o.id || '').toLowerCase().includes(q) ||
+        (o.buyerName || '').toLowerCase().includes(q) ||
+        (o.city || '').toLowerCase().includes(q),
     );
     return (
       <div className="space-y-4">
@@ -470,10 +488,10 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
           </div>
         </div>
 
-        {sellerOrders.length > 0 && (
+        {safeSellerOrders.length > 0 && (
           <div className={cardCls}>
             <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 font-display font-bold text-sm text-slate-900 dark:text-white">
-              Seller Sub-Orders ({sellerOrders.length})
+              Seller Sub-Orders ({safeSellerOrders.length})
             </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[680px]">
@@ -488,7 +506,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {sellerOrders.map((so) => (
+                  {safeSellerOrders.map((so) => (
                     <tr key={so.id}>
                       <td className={`${tdCls} font-mono text-xs`}>#{so.orderId}</td>
                       <td className={tdCls}>{so.sellerName}</td>
@@ -508,8 +526,8 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
   }
 
   if (section === 'customers') {
-    const filtered = customers.filter(
-      (c) => !q || c.displayName.toLowerCase().includes(q) || c.email.toLowerCase().includes(q),
+    const filtered = safeCustomers.filter(
+      (c) => !q || (c.displayName || '').toLowerCase().includes(q) || (c.email || '').toLowerCase().includes(q),
     );
     return (
       <div className={cardCls}>
@@ -528,7 +546,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filtered.length === 0 ? (
-                <tr><td colSpan={4} className="px-4 py-10 text-center text-sm text-slate-500">No registered users found yet.</td></tr>
+                <tr><td colSpan={4} className="px-4 py-10 text-center text-sm text-slate-500">No items yet</td></tr>
               ) : (
                 filtered.map((c) => (
                   <tr key={c.uid}>
@@ -550,17 +568,21 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
     return (
       <div className={cardCls}>
         <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 font-display font-bold text-base text-slate-900 dark:text-white">
-          Categories &amp; Brands ({categories.length})
+          Categories &amp; Brands ({safeCategories.length})
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-4">
-          {categories.map((cat) => (
-            <div key={cat.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40">
-              <div className="font-semibold text-sm text-slate-900 dark:text-white">{cat.name}</div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                {cat.subcategories.slice(0, 3).join(' · ')}
+          {safeCategories.length === 0 ? (
+            <p className="col-span-full py-6 text-center text-sm text-slate-500">No items yet</p>
+          ) : (
+            safeCategories.map((cat) => (
+              <div key={cat.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40">
+                <div className="font-semibold text-sm text-slate-900 dark:text-white">{cat.name}</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {safeArray<string>(cat.subcategories).slice(0, 3).join(' · ') || '—'}
+                </div>
               </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     );
@@ -598,7 +620,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
 
         <div className={cardCls}>
           <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 font-display font-bold text-base text-slate-900 dark:text-white">
-            Seller Payout Requests ({payouts.length})
+            Seller Payout Requests ({safePayouts.length})
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[600px]">
@@ -612,10 +634,10 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {payouts.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">No pending payout requests.</td></tr>
+                {safePayouts.length === 0 ? (
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">No items yet</td></tr>
                 ) : (
-                  payouts.map((po) => (
+                  safePayouts.map((po) => (
                     <tr key={po.id}>
                       <td className={`${tdCls} font-semibold`}>{po.sellerName}</td>
                       <td className={tdCls}>{po.bankName}</td>
@@ -640,7 +662,7 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
     return (
       <div className={cardCls}>
         <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 font-display font-bold text-base text-slate-900 dark:text-white flex items-center justify-between">
-          <span>{section === 'returns' ? 'Returns & Refunds' : 'Customer Support Tickets'} ({disputes.length})</span>
+          <span>{section === 'returns' ? 'Returns & Refunds' : 'Customer Support Tickets'} ({safeDisputes.length})</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[620px]">
@@ -654,10 +676,10 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {disputes.length === 0 ? (
-                <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">No open requests.</td></tr>
+              {safeDisputes.length === 0 ? (
+                <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">No items yet</td></tr>
               ) : (
-                disputes.map((d) => (
+                safeDisputes.map((d) => (
                   <tr key={d.id}>
                     <td className={`${tdCls} font-mono text-xs`}>#{d.orderId}</td>
                     <td className={`${tdCls} uppercase text-xs font-semibold`}>{d.type}</td>
@@ -681,13 +703,13 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
     return (
       <div className={cardCls}>
         <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 font-display font-bold text-base text-slate-900 dark:text-white">
-          Reviews &amp; Ratings Moderation ({reviews.length})
+          Reviews &amp; Ratings Moderation ({safeReviews.length})
         </div>
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
-          {reviews.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">No customer reviews submitted to Firestore yet.</div>
+          {safeReviews.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">No items yet</div>
           ) : (
-            reviews.map((r) => (
+            safeReviews.map((r) => (
               <div key={r.id} className="p-4 flex items-start justify-between gap-4">
                 <div>
                   <div className="font-semibold text-sm text-slate-900 dark:text-white">
@@ -830,10 +852,10 @@ export const AdminModules: React.FC<SharedModuleProps> = (props) => {
         )}
       </div>
       <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-        <li className="py-2.5">Pending seller approvals: <strong>{sellers.filter((s) => s.status === 'pending').length}</strong></li>
-        <li className="py-2.5">Pending customer orders: <strong>{orders.filter((o) => o.orderStatus === 'pending').length}</strong></li>
-        <li className="py-2.5">Low stock products (≤ 15 units): <strong>{products.filter((p) => p.stock <= 15).length}</strong></li>
-        <li className="py-2.5">Open return/support requests: <strong>{disputes.filter((d) => d.status === 'open').length}</strong></li>
+        <li className="py-2.5">Pending seller approvals: <strong>{safeSellers.filter((s) => s.status === 'pending').length}</strong></li>
+        <li className="py-2.5">Pending customer orders: <strong>{safeOrders.filter((o) => o.orderStatus === 'pending').length}</strong></li>
+        <li className="py-2.5">Low stock products (≤ 15 units): <strong>{safeProducts.filter((p) => p.stock <= 15).length}</strong></li>
+        <li className="py-2.5">Open return/support requests: <strong>{safeDisputes.filter((d) => d.status === 'open').length}</strong></li>
       </ul>
       {void updateDoc}
     </div>

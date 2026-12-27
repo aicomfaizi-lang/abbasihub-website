@@ -46,6 +46,10 @@
         "city": { "type": "string", "maxLength": 80 },
         "country": { "type": "string", "maxLength": 60 },
         "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "showWhatsappToBuyers": { "type": "boolean" },
+        "badgeLevel": { "type": "number" },
+        "badgeOverrideLevel": { "type": ["number", "null"] },
+        "badgeStats": { "type": "object" },
         "logo": { "type": "string", "maxLength": 300000 },
         "banner": { "type": "string", "maxLength": 300000 },
         "logoColor": { "type": "string", "maxLength": 40 },
@@ -127,6 +131,9 @@
         "imageUrl": { "type": "string", "maxLength": 850000 },
         "images": { "type": "array" },
         "visualKey": { "type": "string", "maxLength": 60 },
+        "videoLink": { "type": "string", "maxLength": 500 },
+        "videoPlatform": { "type": "string", "enum": ["youtube", "tiktok", "facebook", "instagram", ""] },
+        "uploadedVideoUrl": { "type": "string", "maxLength": 1000 },
         "description": { "type": "string", "maxLength": 2000 },
         "variants": { "type": "array" },
         "specifications": { "type": "array" },
@@ -322,6 +329,8 @@
         "demoSeededAt": { "type": "string", "format": "date-time" },
         "paymentMethodLocks": { "type": "object" },
         "paymentMethodLogos": { "type": "object" },
+        "cloudinaryCloudName": { "type": "string", "maxLength": 120 },
+        "cloudinaryUploadPreset": { "type": "string", "maxLength": 120 },
         "updatedBy": { "type": "string", "maxLength": 180 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -579,6 +588,22 @@
     "/demoOrders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Isolated display-only demo orders never mixed with real orders."
+    },
+    "/buyerRequests/{requestId}": {
+      "schema": { "type": "object" },
+      "description": "Buyer 'Mujhe Ye Chahiye' requests without buyer phone/email contact fields."
+    },
+    "/requestOffers/{offerId}": {
+      "schema": { "type": "object" },
+      "description": "Approved seller offers submitted against buyer requests (deterministic ID {requestId}_{sellerId})."
+    },
+    "/groupDeals/{dealId}": {
+      "schema": { "type": "object" },
+      "description": "Time-limited Group Deals on products where buyers join without payment until target count is met."
+    },
+    "/groupDealMembers/{memberId}": {
+      "schema": { "type": "object" },
+      "description": "Group Deal participants without buyer phone or email PII (deterministic ID {dealId}_{buyerId})."
     }
   }
 }

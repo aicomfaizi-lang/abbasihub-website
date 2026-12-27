@@ -13,10 +13,12 @@ import { db } from '../../lib/firebase';
 import { useSiteConfig } from '../../context/SiteConfigContext';
 import { HERO_BANNER_IMAGE } from '../../data/catalog';
 import { sanitizeDealsSliderConfig } from '../../lib/externalImageUpload';
+import { safeArray } from '../../lib/safeArrays';
 import {
   BannerSettingsConfig,
   buildBannerOverlayBackground,
   DEFAULT_BANNER_SETTINGS,
+  normalizeBannerSettings,
   saveBannerSettingsToFirestore,
 } from '../../lib/bannerSettings';
 
@@ -45,7 +47,9 @@ export const BannerSettingsPanel: React.FC<BannerSettingsPanelProps> = ({
   showToast,
 }) => {
   const { config, bannerSettings, setBannerSettingsLocal } = useSiteConfig();
-  const [draft, setDraft] = useState<BannerSettingsConfig>(bannerSettings);
+  const [draft, setDraft] = useState<BannerSettingsConfig>(() =>
+    normalizeBannerSettings(bannerSettings),
+  );
   const [saving, setSaving] = useState(false);
   const [sampleDeal, setSampleDeal] = useState<{
     imageUrl: string;
@@ -53,18 +57,18 @@ export const BannerSettingsPanel: React.FC<BannerSettingsPanelProps> = ({
     subtitle: string;
     buttonText: string;
   }>({
-    imageUrl: config.offerBanner.backgroundImage || '',
+    imageUrl: config?.offerBanner?.backgroundImage || '',
     title: 'Flash Deal Offer',
-    subtitle: config.offerBanner.title || 'Limited time savings across top marketplace picks.',
-    buttonText: config.offerBanner.buttonText || 'Shop Deals',
+    subtitle: config?.offerBanner?.title || 'Limited time savings across top marketplace picks.',
+    buttonText: config?.offerBanner?.buttonText || 'Shop Deals',
   });
   const [sampleHeroImg, setSampleHeroImg] = useState<string>(
-    config.hero.bannerImage || HERO_BANNER_IMAGE,
+    config?.hero?.bannerImage || HERO_BANNER_IMAGE,
   );
 
   // Sync draft when remote settings update
   useEffect(() => {
-    setDraft(bannerSettings);
+    setDraft(normalizeBannerSettings(bannerSettings));
   }, [bannerSettings]);
 
   // Fetch actual saved deal/hero images once so live preview matches the real homepage
@@ -77,19 +81,21 @@ export const BannerSettingsPanel: React.FC<BannerSettingsPanelProps> = ({
       if (!active) return;
       if (dealSnap && dealSnap.exists()) {
         const parsed = sanitizeDealsSliderConfig(dealSnap.data());
-        const first = parsed.deals.find((d) => d.enabled) || parsed.deals[0];
+        const first = safeArray(parsed?.deals).find((d) => d.enabled) || safeArray(parsed?.deals)[0];
         if (first) {
           setSampleDeal({
-            imageUrl: first.imageUrl || config.offerBanner.backgroundImage || '',
+            imageUrl: first.imageUrl || config?.offerBanner?.backgroundImage || '',
             title: first.title || 'Flash Deal Offer',
-            subtitle: first.subtitle || config.offerBanner.title || '',
+            subtitle: first.subtitle || config?.offerBanner?.title || '',
             buttonText: first.buttonText || 'Shop Deals',
           });
         }
       }
       if (heroSnap && heroSnap.exists()) {
         const data = heroSnap.data() as { slides?: Array<{ enabled?: boolean; desktopImageUrl?: string; imageUrl?: string }> };
-        const firstHero = (data.slides || []).find((s) => s.enabled && (s.desktopImageUrl || s.imageUrl));
+        const firstHero = safeArray(data?.slides).find(
+          (s) => s.enabled && (s.desktopImageUrl || s.imageUrl),
+        );
         if (firstHero) {
           setSampleHeroImg(firstHero.desktopImageUrl || firstHero.imageUrl || HERO_BANNER_IMAGE);
         }
@@ -98,7 +104,7 @@ export const BannerSettingsPanel: React.FC<BannerSettingsPanelProps> = ({
     return () => {
       active = false;
     };
-  }, [config.offerBanner.backgroundImage, config.offerBanner.title]);
+  }, [config?.offerBanner?.backgroundImage, config?.offerBanner?.title]);
 
   const flashPreviewOverlay = useMemo(
     () => buildBannerOverlayBackground(draft.flashDeal, 'to-bottom'),

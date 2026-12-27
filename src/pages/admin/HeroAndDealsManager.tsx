@@ -41,6 +41,7 @@ import {
   HeroSliderConfig,
   ImageHostSettings,
 } from '../../types/marketplace';
+import { safeArray } from '../../lib/safeArrays';
 
 interface SharedManagerProps {
   adminEmail: string;
@@ -285,8 +286,10 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
     })();
   }, []);
 
+  const safeSlides = safeArray(config?.slides);
+
   const addSlide = () => {
-    if (config.slides.length >= 6) {
+    if (safeSlides.length >= 6) {
       showToast('Maximum 6 hero banners allowed.', 'error');
       return;
     }
@@ -303,29 +306,31 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
       secondaryBtnLink: '',
       altText: '',
       enabled: true,
-      order: config.slides.length,
+      order: safeSlides.length,
     };
-    setConfig((prev) => ({ ...prev, slides: [...prev.slides, next] }));
+    setConfig((prev) => ({ ...prev, slides: [...safeArray(prev?.slides), next] }));
   };
 
   const updateSlide = (id: string, patch: Partial<HeroBannerSlide>) => {
     setConfig((prev) => ({
       ...prev,
-      slides: prev.slides.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+      slides: safeArray(prev?.slides).map((s) => (s.id === id ? { ...s, ...patch } : s)),
     }));
   };
 
   const removeSlide = (id: string) => {
     setConfig((prev) => ({
       ...prev,
-      slides: prev.slides.filter((s) => s.id !== id).map((s, idx) => ({ ...s, order: idx })),
+      slides: safeArray(prev?.slides)
+        .filter((s) => s.id !== id)
+        .map((s, idx) => ({ ...s, order: idx })),
     }));
   };
 
   const moveSlide = (from: number, to: number) => {
-    if (to < 0 || to >= config.slides.length || from === to) return;
+    if (to < 0 || to >= safeSlides.length || from === to) return;
     setConfig((prev) => {
-      const copy = [...prev.slides];
+      const copy = [...safeArray(prev?.slides)];
       const [item] = copy.splice(from, 1);
       copy.splice(to, 0, item);
       return { ...prev, slides: copy.map((s, idx) => ({ ...s, order: idx })) };
@@ -376,7 +381,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
   };
 
   const handleQuickDirectUpload = async (file: File) => {
-    let targetSlide = config.slides.find((s) => !s.desktopImageUrl.trim()) || config.slides[0];
+    let targetSlide = safeSlides.find((s) => !s.desktopImageUrl.trim()) || safeSlides[0];
     if (!targetSlide) {
       const created: HeroBannerSlide = {
         id: `hero-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -402,26 +407,26 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
   };
 
   const handleSave = async () => {
-    if (config.slides.length === 0) {
+    if (safeSlides.length === 0) {
       showToast('Add at least one hero banner before saving.', 'error');
       return;
     }
-    if (config.slides.length > 6) {
+    if (safeSlides.length > 6) {
       showToast('Maximum 6 hero banners allowed.', 'error');
       return;
     }
-    const missingIdx = config.slides.findIndex((s) => !s.desktopImageUrl.trim());
+    const missingIdx = safeSlides.findIndex((s) => !s.desktopImageUrl.trim());
     if (missingIdx !== -1) {
       const baseMsg =
         hostSettings.provider === 'abbasihub_direct'
           ? 'Please upload a Banner Image first'
           : 'Please paste Banner Image URL first';
-      showToast(config.slides.length > 1 ? `Slide #${missingIdx + 1}: ${baseMsg}` : baseMsg, 'error');
+      showToast(safeSlides.length > 1 ? `Slide #${missingIdx + 1}: ${baseMsg}` : baseMsg, 'error');
       return;
     }
     setSaving(true);
     try {
-      const saved = await saveHeroSliderConfig(config, adminEmail, hostSettings.provider);
+      const saved = await saveHeroSliderConfig({ ...config, slides: safeSlides }, adminEmail, hostSettings.provider);
       setConfig(saved);
       await reloadHeroConfig().catch(() => undefined);
       await onLog(
@@ -447,7 +452,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display font-extrabold text-lg text-slate-900">
-            Hero Section Management ({config.slides.length} Banners)
+            Hero Section Management ({safeSlides.length} Banners)
           </h2>
           <p className="text-xs text-slate-500">
             Upload 1–6 hero banners with drag-and-drop ordering. Homepage animates smoothly right-to-left then reverses left-to-right.
@@ -458,12 +463,12 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
             type="button"
             onClick={addSlide}
             className={`h-9 px-3.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-              config.slides.length >= 6
+              safeSlides.length >= 6
                 ? 'border-slate-200 bg-slate-100 text-slate-500'
                 : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
             }`}
           >
-            <Plus className="w-4 h-4 text-[#0B5ED7]" /> Add Banner ({config.slides.length}/6)
+            <Plus className="w-4 h-4 text-[#0B5ED7]" /> Add Banner ({safeSlides.length}/6)
           </button>
           <button
             type="button"
@@ -520,15 +525,15 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
         </div>
       </div>
 
-      {config.slides.length === 0 ? (
+      {safeSlides.length === 0 ? (
         <div className="bg-white rounded-xl border border-dashed border-slate-300 p-8 text-center space-y-2">
           <ImageIcon className="w-8 h-8 text-slate-300 mx-auto" />
-          <p className="text-sm font-semibold text-slate-700">No dynamic hero banners yet</p>
+          <p className="text-sm font-semibold text-slate-700">No items yet</p>
           <p className="text-xs text-slate-500">Click &ldquo;Add Banner&rdquo; to build a 1–6 slide homepage carousel saved permanently in Firestore.</p>
         </div>
       ) : (
         <div className="space-y-4">
-          {config.slides.map((slide, idx) => {
+          {safeSlides.map((slide, idx) => {
             const isDirectMode = hostSettings.provider === 'abbasihub_direct';
             const allowSlideBase64 =
               isDirectMode ||
@@ -591,7 +596,7 @@ export const HeroSectionManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                     <button
                       type="button"
                       onClick={() => moveSlide(idx, idx + 1)}
-                      disabled={idx === config.slides.length - 1}
+                      disabled={idx === safeSlides.length - 1}
                       aria-label="Move down"
                       className="p-1.5 rounded border border-slate-200 disabled:opacity-40 cursor-pointer"
                     >
@@ -883,6 +888,8 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
+  const safeDeals = safeArray(config?.deals);
+
   const addDeal = () => {
     const start = new Date();
     const end = new Date(start.getTime() + 3 * 24 * 60 * 60 * 1000);
@@ -898,29 +905,31 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
       buttonText: 'Shop Deals',
       buttonLink: '/category/deals',
       enabled: true,
-      order: config.deals.length,
+      order: safeDeals.length,
     };
-    setConfig((prev) => ({ ...prev, deals: [...prev.deals, next] }));
+    setConfig((prev) => ({ ...prev, deals: [...safeArray(prev?.deals), next] }));
   };
 
   const updateDeal = (id: string, patch: Partial<DealBannerSlide>) => {
     setConfig((prev) => ({
       ...prev,
-      deals: prev.deals.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+      deals: safeArray(prev?.deals).map((d) => (d.id === id ? { ...d, ...patch } : d)),
     }));
   };
 
   const removeDeal = (id: string) => {
     setConfig((prev) => ({
       ...prev,
-      deals: prev.deals.filter((d) => d.id !== id).map((d, idx) => ({ ...d, order: idx })),
+      deals: safeArray(prev?.deals)
+        .filter((d) => d.id !== id)
+        .map((d, idx) => ({ ...d, order: idx })),
     }));
   };
 
   const moveDeal = (from: number, to: number) => {
-    if (to < 0 || to >= config.deals.length || from === to) return;
+    if (to < 0 || to >= safeDeals.length || from === to) return;
     setConfig((prev) => {
-      const copy = [...prev.deals];
+      const copy = [...safeArray(prev?.deals)];
       const [item] = copy.splice(from, 1);
       copy.splice(to, 0, item);
       return { ...prev, deals: copy.map((d, idx) => ({ ...d, order: idx })) };
@@ -960,7 +969,7 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
   };
 
   const handleQuickDirectDealUpload = async (file: File) => {
-    const targetDeal = config.deals.find((d) => !d.imageUrl.trim()) || config.deals[0];
+    const targetDeal = safeDeals.find((d) => !d.imageUrl.trim()) || safeDeals[0];
     if (!targetDeal) {
       showToast('Click "Add Deal" first, then upload the deal banner image.', 'info');
       return;
@@ -971,7 +980,7 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
   const handleSave = async () => {
     setSaving(true);
     try {
-      const saved = await saveDealsSliderConfig(config, adminEmail, hostSettings.provider);
+      const saved = await saveDealsSliderConfig({ ...config, deals: safeDeals }, adminEmail, hostSettings.provider);
       setConfig(saved);
       await onLog(
         'deals_slider_saved',
@@ -1009,7 +1018,7 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
         <div>
           <h2 className="font-display font-extrabold text-lg text-slate-900 flex items-center gap-2">
             <Flame className="w-5 h-5 text-orange-500" />
-            Today&apos;s Deal Management ({config.deals.length} Deals)
+            Today&apos;s Deal Management ({safeDeals.length} Deals)
           </h2>
           <p className="text-xs text-slate-500">
             Schedule multiple deals with live countdowns. Future deals stay hidden until start time; expired deals deactivate automatically.
@@ -1073,15 +1082,15 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
         </div>
       </div>
 
-      {config.deals.length === 0 ? (
+      {safeDeals.length === 0 ? (
         <div className="bg-white rounded-xl border border-dashed border-slate-300 p-8 text-center space-y-2">
           <Flame className="w-8 h-8 text-amber-300 mx-auto" />
-          <p className="text-sm font-semibold text-slate-700">No promotional deals configured yet</p>
+          <p className="text-sm font-semibold text-slate-700">No items yet</p>
           <p className="text-xs text-slate-500">Add one or more timed deals to activate the animated Today&apos;s Deal slider.</p>
         </div>
       ) : (
         <div className="space-y-4">
-          {config.deals.map((deal, idx) => {
+          {safeDeals.map((deal, idx) => {
             const st = getDealState(deal);
             return (
               <div
@@ -1123,7 +1132,7 @@ export const TodaysDealsManager: React.FC<SharedManagerProps> = ({ adminEmail, o
                     <button
                       type="button"
                       onClick={() => moveDeal(idx, idx + 1)}
-                      disabled={idx === config.deals.length - 1}
+                      disabled={idx === safeDeals.length - 1}
                       className="p-1.5 rounded border border-slate-200 disabled:opacity-40 cursor-pointer"
                     >
                       <ArrowDown className="w-3.5 h-3.5" />

@@ -33,6 +33,7 @@ import {
   TrendingUp,
   Truck,
   Users,
+  Video,
   Wallet,
   X,
   XCircle,
@@ -51,6 +52,12 @@ import {
 import { getEffectivePaymentStatus, getOrderPaymentStatusBadge } from '../../lib/manualPayments';
 import { exportToCsv } from '../../lib/adminPermissions';
 import { formatPhoneForDisplay } from '../../lib/phoneValidation';
+import { safeArray } from '../../lib/safeArrays';
+import {
+  detectVideoPlatform,
+  hasProductVideo,
+  VIDEO_PLATFORM_LABELS,
+} from '../../lib/productVideos';
 
 const formatPkr = (amount: number) => `Rs ${Math.round(amount || 0).toLocaleString()}`;
 
@@ -162,13 +169,13 @@ export const SuperAdminOverviewPanel: React.FC<{
   onRefreshAll: () => void;
   loading: boolean;
 }> = ({
-  orders,
-  sellerOrders,
-  sellers,
-  requests,
-  products,
-  payouts,
-  disputes,
+  orders: rawOrders,
+  sellerOrders: rawSellerOrders,
+  sellers: rawSellers,
+  requests: rawRequests,
+  products: rawProducts,
+  payouts: rawPayouts,
+  disputes: rawDisputes,
   demoMode,
   togglingDemoMode,
   onToggleDemoMode,
@@ -176,6 +183,14 @@ export const SuperAdminOverviewPanel: React.FC<{
   onRefreshAll,
   loading,
 }) => {
+  const orders = safeArray<MarketplaceOrder>(rawOrders);
+  const sellerOrders = safeArray<SellerOrder>(rawSellerOrders);
+  const sellers = safeArray<SellerStore>(rawSellers);
+  const requests = safeArray<SellerRequest>(rawRequests);
+  const products = safeArray<Product>(rawProducts);
+  const payouts = safeArray<PayoutRequest>(rawPayouts);
+  const disputes = safeArray<DisputeRecord>(rawDisputes);
+
   const approvedDeliveredOrders = orders.filter(
     (o) =>
       o.orderStatus === 'delivered' &&
@@ -438,7 +453,9 @@ export const SuperAdminSellersPanel: React.FC<{
     seller: SellerStore,
     options?: { firestoreOnly?: boolean },
   ) => Promise<{ ok: boolean; authIamRequired?: boolean; message?: string }>;
-}> = ({ sellers, requests, loading, onRefresh, onSellerAction, onPermanentDeleteUser }) => {
+}> = ({ sellers: rawSellers, requests: rawRequests, loading, onRefresh, onSellerAction, onPermanentDeleteUser }) => {
+  const sellers = useMemo(() => safeArray<SellerStore>(rawSellers), [rawSellers]);
+  const requests = useMemo(() => safeArray<SellerRequest>(rawRequests), [rawRequests]);
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'suspended' | 'blocked' | 'rejected'>('all');
   const [search, setSearch] = useState('');
   const [detailSeller, setDetailSeller] = useState<SellerStore | null>(null);
@@ -898,7 +915,9 @@ export const SuperAdminModerationPanel: React.FC<{
     product: Product,
     action: 'approved' | 'rejected' | 'suspended',
   ) => Promise<void>;
-}> = ({ products, loading, onRefresh, onModerateProduct }) => {
+  onRemoveProductVideo?: (product: Product) => Promise<void>;
+}> = ({ products: rawProducts, loading, onRefresh, onModerateProduct, onRemoveProductVideo }) => {
+  const products = useMemo(() => safeArray<Product>(rawProducts), [rawProducts]);
   const [filter, setFilter] = useState<'all' | 'active' | 'draft' | 'archived'>('all');
   const [search, setSearch] = useState('');
 
@@ -1014,7 +1033,21 @@ export const SuperAdminModerationPanel: React.FC<{
                             <div className="font-bold text-slate-900 truncate max-w-[220px]">
                               {p.title}
                             </div>
-                            <div className="text-[11px] text-slate-400 font-mono">{p.sku}</div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] text-slate-400 font-mono">{p.sku}</span>
+                              {hasProductVideo(p) && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#0B5ED7] text-[10px] font-bold">
+                                  <Video className="w-2.5 h-2.5" />
+                                  {p.uploadedVideoUrl
+                                    ? 'MP4'
+                                    : (() => {
+                                        const plat =
+                                          p.videoPlatform || detectVideoPlatform(p.videoLink);
+                                        return plat ? VIDEO_PLATFORM_LABELS[plat] : 'Video';
+                                      })()}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -1065,6 +1098,15 @@ export const SuperAdminModerationPanel: React.FC<{
                             <XCircle className="w-3 h-3" /> Reject
                           </button>
                         )}
+                        {hasProductVideo(p) && onRemoveProductVideo && (
+                          <button
+                            type="button"
+                            onClick={() => void onRemoveProductVideo(p)}
+                            className="h-7 px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" /> Remove Video
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1090,14 +1132,16 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
   onResolveDispute: (dispute: DisputeRecord, decision: 'resolved' | 'rejected') => Promise<void>;
   onDirectRefundDecision: (order: MarketplaceOrder, approve: boolean) => Promise<void>;
 }> = ({
-  orders,
-  disputes,
+  orders: rawOrders,
+  disputes: rawDisputes,
   loading,
   onRefresh,
   onUpdateOrderStatus,
   onResolveDispute,
   onDirectRefundDecision,
 }) => {
+  const orders = useMemo(() => safeArray<MarketplaceOrder>(rawOrders), [rawOrders]);
+  const disputes = useMemo(() => safeArray<DisputeRecord>(rawDisputes), [rawDisputes]);
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | MarketplaceOrder['orderStatus']>('all');
   const [selectedOrder, setSelectedOrder] = useState<MarketplaceOrder | null>(null);
 
@@ -1392,7 +1436,7 @@ export const SuperAdminOrdersDisputesPanel: React.FC<{
               <div><strong>Status:</strong> {selectedOrder.orderStatus.toUpperCase()}</div>
             </div>
             <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {(selectedOrder.items || []).map((item, i) => (
+              {safeArray(selectedOrder.items).map((item, i) => (
                 <div key={`${item.productId}-${i}`} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
                   <div>
                     <div className="font-semibold text-slate-900">{item.title}</div>
@@ -1437,13 +1481,24 @@ export const SuperAdminCommissionPayoutPanel: React.FC<{
   commissionRate,
   setCommissionRate,
   onSaveCommission,
-  sellers,
-  sellerVerifications,
-  sellerOrders,
-  orders,
-  payouts,
+  sellers: rawSellers,
+  sellerVerifications: rawSellerVerifications,
+  sellerOrders: rawSellerOrders,
+  orders: rawOrders,
+  payouts: rawPayouts,
   onUpdatePayoutStatus,
 }) => {
+  const sellers = useMemo(() => safeArray<SellerStore>(rawSellers), [rawSellers]);
+  const sellerVerifications = useMemo(
+    () => safeArray<SellerVerification>(rawSellerVerifications),
+    [rawSellerVerifications],
+  );
+  const sellerOrders = useMemo(() => safeArray<SellerOrder>(rawSellerOrders), [rawSellerOrders]);
+  const orders = useMemo(
+    () => (rawOrders ? safeArray<MarketplaceOrder>(rawOrders) : undefined),
+    [rawOrders],
+  );
+  const payouts = useMemo(() => safeArray<PayoutRequest>(rawPayouts), [rawPayouts]);
   const [payoutFilter, setPayoutFilter] = useState<'all' | 'pending' | 'approved' | 'paid' | 'rejected'>('all');
   const [payModal, setPayModal] = useState<{ po: PayoutRequest; paidVia: string } | null>(null);
   const [payRefTid, setPayRefTid] = useState('');
@@ -2103,7 +2158,7 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
   onSaveCategory: (cat: Category, isEdit: boolean) => Promise<void>;
   onDeleteCategory: (catId: string) => Promise<void>;
 }> = ({
-  categories,
+  categories: rawCategories,
   defaultDeliveryCharge,
   setDefaultDeliveryCharge,
   freeShippingThreshold,
@@ -2114,6 +2169,7 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
   onSaveCategory,
   onDeleteCategory,
 }) => {
+  const categories = useMemo(() => safeArray<Category>(rawCategories), [rawCategories]);
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [catName, setCatName] = useState('');
   const [catSlug, setCatSlug] = useState('');
@@ -2332,58 +2388,66 @@ export const SuperAdminCategoriesSettingsPanel: React.FC<{
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {categories
-                .slice()
-                .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
-                .map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/70">
-                    <td className={`${tdCls} tabular-nums`}>{c.sortOrder}</td>
-                    <td className={`${tdCls} font-bold text-slate-900`}>{c.name}</td>
-                    <td className={`${tdCls} font-mono text-[11px]`}>
-                      {c.slug} · {c.iconName}
-                    </td>
-                    <td className={tdCls}>
-                      {(c.subcategories || []).slice(0, 3).join(', ') || '—'}
-                    </td>
-                    <td className={tdCls}>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          c.active !== false
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-slate-200 text-slate-600'
-                        }`}
-                      >
-                        {c.active !== false ? 'Active' : 'Hidden'}
-                      </span>
-                    </td>
-                    <td className={`${tdCls} text-right whitespace-nowrap space-x-1`}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingCatId(c.id);
-                          setCatName(c.name);
-                          setCatSlug(c.slug);
-                          setCatIcon(c.iconName || 'Package');
-                          setCatSortOrder(String(c.sortOrder ?? 1));
-                          setCatSubcategories((c.subcategories || []).join(', '));
-                          setCatActive(c.active !== false);
-                        }}
-                        className="p-1.5 rounded text-[#0B5ED7] hover:bg-blue-50 cursor-pointer"
-                        aria-label="Edit category"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteCategory(c.id)}
-                        className="p-1.5 rounded text-red-600 hover:bg-red-50 cursor-pointer"
-                        aria-label="Delete category"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+              {categories.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-400">
+                    No items yet
+                  </td>
+                </tr>
+              ) : (
+                categories
+                  .slice()
+                  .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+                  .map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50/70">
+                      <td className={`${tdCls} tabular-nums`}>{c.sortOrder}</td>
+                      <td className={`${tdCls} font-bold text-slate-900`}>{c.name}</td>
+                      <td className={`${tdCls} font-mono text-[11px]`}>
+                        {c.slug} · {c.iconName}
+                      </td>
+                      <td className={tdCls}>
+                        {safeArray<string>(c.subcategories).slice(0, 3).join(', ') || '—'}
+                      </td>
+                      <td className={tdCls}>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            c.active !== false
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {c.active !== false ? 'Active' : 'Hidden'}
+                        </span>
+                      </td>
+                      <td className={`${tdCls} text-right whitespace-nowrap space-x-1`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCatId(c.id);
+                            setCatName(c.name);
+                            setCatSlug(c.slug);
+                            setCatIcon(c.iconName || 'Package');
+                            setCatSortOrder(String(c.sortOrder ?? 1));
+                            setCatSubcategories(safeArray<string>(c.subcategories).join(', '));
+                            setCatActive(c.active !== false);
+                          }}
+                          className="p-1.5 rounded text-[#0B5ED7] hover:bg-blue-50 cursor-pointer"
+                          aria-label="Edit category"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteCategory(c.id)}
+                          className="p-1.5 rounded text-red-600 hover:bg-red-50 cursor-pointer"
+                          aria-label="Delete category"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+              )}
             </tbody>
           </table>
         </div>
@@ -2400,7 +2464,11 @@ export const SuperAdminAnalyticsPanel: React.FC<{
   sellerOrders: SellerOrder[];
   products: Product[];
   sellers: SellerStore[];
-}> = ({ orders, sellerOrders, products, sellers }) => {
+}> = ({ orders: rawOrders, sellerOrders: rawSellerOrders, products: rawProducts, sellers: rawSellers }) => {
+  const orders = useMemo(() => safeArray<MarketplaceOrder>(rawOrders), [rawOrders]);
+  const sellerOrders = useMemo(() => safeArray<SellerOrder>(rawSellerOrders), [rawSellerOrders]);
+  const products = useMemo(() => safeArray<Product>(rawProducts), [rawProducts]);
+  const sellers = useMemo(() => safeArray<SellerStore>(rawSellers), [rawSellers]);
   const dailySeries = useMemo(() => {
     const days: Array<{ key: string; label: string; sales: number; orders: number }> = [];
     const map = new Map<string, { key: string; label: string; sales: number; orders: number }>();

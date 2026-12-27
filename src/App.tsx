@@ -38,6 +38,12 @@ const SellerOnboardingPage = lazy(loadSellerOnboardingPage);
 const SellerDashboardPage = lazy(loadSellerDashboardPage);
 const AdminDashboardPage = lazy(loadAdminDashboardPage);
 const AccountPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.AccountPage })));
+const loadVideosPage = () =>
+  import('./pages/VideosPage').then((m) => ({ default: m.VideosPage }));
+const VideosPage = lazy(loadVideosPage);
+const loadMujheYeChahiyePage = () =>
+  import('./pages/MujheYeChahiyePage').then((m) => ({ default: m.MujheYeChahiyePage }));
+const MujheYeChahiyePage = lazy(loadMujheYeChahiyePage);
 const WishlistPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.WishlistPage })));
 const ComparePage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.ComparePage })));
 const TrackOrderPage = lazy(() => loadBuyerHubPages().then((m) => ({ default: m.TrackOrderPage })));
@@ -86,6 +92,8 @@ const MarketplaceShell: React.FC = () => {
         loadSellerStorefrontPage,
         loadCartCheckoutPage,
         loadBuyerHubPages,
+        loadVideosPage,
+        loadMujheYeChahiyePage,
         loadSettingsPage,
         loadAuthPages,
         loadSellerOnboardingPage,
@@ -136,6 +144,10 @@ const MarketplaceShell: React.FC = () => {
         return <AdminDashboardPage />;
       case 'account':
         return <AccountPage />;
+      case 'videos':
+        return <VideosPage />;
+      case 'buyer-requests':
+        return <MujheYeChahiyePage />;
       case 'wishlist':
         return <WishlistPage />;
       case 'compare':
@@ -159,15 +171,22 @@ const MarketplaceShell: React.FC = () => {
 
   const isStandaloneAdmin = view === 'admin-dashboard';
   const isStandaloneSeller = view === 'seller-dashboard';
+  const isVideosPage = view === 'videos';
   const isStandaloneRoleShell = isStandaloneAdmin || isStandaloneSeller;
   const isHomePage = view === 'home';
 
   return (
     <div
       className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col text-slate-900 dark:text-slate-100"
-      style={{ backgroundColor: darkMode ? '#0B1120' : config.theme.backgroundColor || '#F4F6F9' }}
+      style={{
+        backgroundColor: isVideosPage
+          ? '#000000'
+          : darkMode
+            ? '#0B1120'
+            : config.theme.backgroundColor || '#F4F6F9',
+      }}
     >
-      {!isStandaloneRoleShell && (
+      {!isStandaloneRoleShell && !isVideosPage && (
         isHomePage ? (
           <Header onHeightChange={setHomeHeaderHeight} />
         ) : (
@@ -176,9 +195,9 @@ const MarketplaceShell: React.FC = () => {
       )}
 
       <main
-        className={`flex-1 ${!isStandaloneAdmin ? 'pb-20 min-[769px]:pb-0' : ''}`}
+        className={`flex-1 ${!isStandaloneAdmin && !isVideosPage ? 'pb-24 min-[769px]:pb-0' : ''}`}
         style={
-          isStandaloneRoleShell
+          isStandaloneRoleShell || isVideosPage
             ? undefined
             : { paddingTop: isHomePage ? `${homeHeaderHeight}px` : `${simpleHeaderHeight}px` }
         }

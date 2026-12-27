@@ -39,6 +39,7 @@ import {
   SupportTicket,
 } from '../../types/marketplace';
 import { SellerTab } from './sellerUtils';
+import { safeArray } from '../../lib/safeArrays';
 
 interface SecondaryPanelsProps {
   mode:
@@ -116,6 +117,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
   onRefreshTickets,
   showToast,
 }) => {
+  const { websiteName } = useSiteConfig();
   // Support Ticket form
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketCategory, setTicketCategory] = useState('Orders & Fulfillment');
@@ -146,7 +148,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
 
   // 1. SHIPPING & DELIVERY
   if (mode === 'shipping') {
-    const dispatchQueue = orders.filter((o) =>
+    const dispatchQueue = safeArray(orders).filter((o) =>
       ['pending', 'placed', 'confirmed', 'packed', 'shipped', 'out_for_delivery'].includes(
         o.fulfillmentStatus,
       ),
@@ -280,7 +282,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
 
   // 2. RETURNS & REFUNDS
   if (mode === 'returns') {
-    const returnOrders = orders.filter(
+    const returnOrders = safeArray(orders).filter(
       (o) => o.fulfillmentStatus === 'return_requested' || o.fulfillmentStatus === 'refunded',
     );
     return (
@@ -450,7 +452,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
   // 4. TRANSACTIONS LEDGER
   if (mode === 'transactions') {
     const ledger = [
-      ...walletTransactions
+      ...safeArray(walletTransactions)
         .filter((tx) => tx.walletType === 'seller' || tx.type === 'seller_earning' || tx.type === 'seller_payout')
         .map((tx) => ({
           id: tx.id,
@@ -461,7 +463,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
           status: tx.status,
           date: tx.createdAt,
         })),
-      ...orders
+      ...safeArray(orders)
         .filter((o) => o.fulfillmentStatus === 'delivered')
         .map((o) => ({
           id: `ord-${o.id}`,
@@ -472,7 +474,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
           status: 'completed',
           date: o.sellerWalletCreditedAt || o.updatedAt || o.createdAt,
         })),
-      ...payouts.map((po) => ({
+      ...safeArray(payouts).map((po) => ({
         id: `po-${po.id}`,
         type: 'Withdrawal',
         title: `${po.bankName} · ${po.accountTitle}`,
@@ -561,7 +563,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
 
   // 5. PAYOUT HISTORY
   if (mode === 'payout-history') {
-    const filteredPayouts = payouts.filter((po) =>
+    const filteredPayouts = safeArray(payouts).filter((po) =>
       payoutStatusFilter === 'all' ? true : po.status === payoutStatusFilter,
     );
     return (
@@ -663,7 +665,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
 
   // 6. COUPONS & DISCOUNTS
   if (mode === 'coupons') {
-    const dealProducts = products.filter((p) => p.isDeal);
+    const dealProducts = safeArray(products).filter((p) => p.isDeal);
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
@@ -692,13 +694,13 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
             </h2>
           </div>
 
-          {products.length === 0 ? (
+          {safeArray(products).length === 0 ? (
             <div className="py-6 text-center text-xs text-[#758197]">
               Add products first to enable Flash Deal badges and discount pricing.
             </div>
           ) : (
             <div className="divide-y divide-[#E5EAF2]">
-              {products.map((p) => (
+              {safeArray(products).map((p) => (
                 <div
                   key={p.id}
                   className="py-3 flex items-center justify-between gap-3 flex-wrap"
@@ -748,13 +750,13 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
           <h2 className="font-display font-bold text-sm text-[#17233B]">
             Active Marketplace Coupons ({coupons.length})
           </h2>
-          {coupons.length === 0 ? (
+          {safeArray(coupons).length === 0 ? (
             <p className="text-xs text-[#758197]">
               No active marketplace coupon codes published right now.
             </p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {coupons.map((c) => (
+              {safeArray(coupons).map((c) => (
                 <div
                   key={c.id}
                   className="rounded-xl border border-[#E5EAF2] p-3.5 space-y-1"
@@ -835,12 +837,12 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
         </div>
 
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E5EAF2] divide-y divide-[#E5EAF2]">
-          {reviews.length === 0 ? (
+          {safeArray(reviews).length === 0 ? (
             <div className="p-10 text-center text-xs text-[#758197]">
               No buyer reviews submitted yet. Reviews from product pages will appear here automatically.
             </div>
           ) : (
-            reviews.map((r) => (
+            safeArray(reviews).map((r) => (
               <div key={r.id} className="p-4 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
@@ -1163,7 +1165,7 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
     if (!text) return;
     const now = new Date().toISOString();
     const nextReplies = [
-      ...(ticket.replies || []),
+      ...safeArray(ticket.replies),
       {
         id: `rep-${Date.now()}`,
         senderRole: 'seller' as const,
@@ -1255,12 +1257,12 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
       </form>
 
       <div className="space-y-3">
-        {supportTickets.length === 0 ? (
+        {safeArray(supportTickets).length === 0 ? (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E5EAF2] p-8 text-center text-xs text-[#758197]">
             No support tickets submitted yet.
           </div>
         ) : (
-          supportTickets.map((t) => (
+          safeArray(supportTickets).map((t) => (
             <div
               key={t.id}
               className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E5EAF2] p-4 space-y-3"
@@ -1274,14 +1276,14 @@ export const SellerSecondaryPanels: React.FC<SecondaryPanelsProps> = ({
                   </div>
                 </div>
                 <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-[#0964D8] text-[11px] font-bold uppercase">
-                  {t.status.replace('_', ' ')}
+                  {String(t.status || 'open').replace('_', ' ')}
                 </span>
               </div>
               <p className="text-xs text-[#17233B]">{t.message}</p>
 
-              {t.replies && t.replies.length > 0 && (
+              {safeArray(t.replies).length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-[#E5EAF2]">
-                  {t.replies.map((rep) => (
+                  {safeArray(t.replies).map((rep) => (
                     <div
                       key={rep.id}
                       className="rounded-xl bg-slate-50 px-3 py-2 text-xs space-y-0.5"
